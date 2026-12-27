@@ -1,12 +1,58 @@
 import os
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, unquote, urlparse
+
+from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "dev-only-portage-secret")
+# Local development keeps working with no environment at all (DEBUG on, SQLite,
+# a fixed dev key). With DJANGO_DEBUG set to anything but "1" the settings
+# below refuse to start on a missing or published secret, missing hosts, or a
+# missing PostgreSQL URL, instead of quietly running with unsafe defaults.
+DEV_SECRET_KEY = "dev-only-portage-secret"
+
+
+def _env_list(name, default=""):
+    return [item.strip() for item in os.environ.get(name, default).split(",") if item.strip()]
+
+
+def _env_flag(name):
+    return os.environ.get(name, "0") == "1"
+
+
+SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", DEV_SECRET_KEY)
 DEBUG = os.environ.get("DJANGO_DEBUG", "1") == "1"
-ALLOWED_HOSTS = [host.strip() for host in os.environ.get("DJANGO_ALLOWED_HOSTS", "*").split(",") if host.strip()]
+# "*" only in development; elsewhere hosts must be named (or come from Render).
+ALLOWED_HOSTS = _env_list("DJANGO_ALLOWED_HOSTS", "*" if DEBUG else "")
+# Full origins (scheme and host) allowed to POST forms, e.g. https://portage.onrender.com.
+CSRF_TRUSTED_ORIGINS = _env_list("DJANGO_CSRF_TRUSTED_ORIGINS")
+
+# Render sets RENDER_EXTERNAL_HOSTNAME to the service's public host name.
+_render_host = os.environ.get("RENDER_EXTERNAL_HOSTNAME", "").strip()
+if _render_host:
+    if "*" not in ALLOWED_HOSTS and _render_host not in ALLOWED_HOSTS:
+        ALLOWED_HOSTS.append(_render_host)
+    if f"https://{_render_host}" not in CSRF_TRUSTED_ORIGINS:
+        CSRF_TRUSTED_ORIGINS.append(f"https://{_render_host}")
+
+if not DEBUG:
+    if not SECRET_KEY.strip() or SECRET_KEY == DEV_SECRET_KEY:
+        raise ImproperlyConfigured("Set DJANGO_SECRET_KEY to a private random value when DJANGO_DEBUG is not 1.")
+    if not ALLOWED_HOSTS:
+        raise ImproperlyConfigured("Set DJANGO_ALLOWED_HOSTS (comma-separated host names) when DJANGO_DEBUG is not 1.")
+
+# DJANGO_HTTPS=1 means the site is served over HTTPS by a proxy that ends TLS
+# and sets X-Forwarded-Proto (Render does). Only set it behind such a proxy:
+# without one, a client could fake the header.
+if _env_flag("DJANGO_HTTPS"):
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SECURE_SSL_REDIRECT = True
+    # Platform health checks call the container directly over plain HTTP.
+    SECURE_REDIRECT_EXEMPT = [r"^health(/ready)?$"]
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_HSTS_SECONDS = int(os.environ.get("DJANGO_HSTS_SECONDS", "31536000"))
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -19,6 +65,7 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    "config.middleware.HealthCheckMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -46,19 +93,42 @@ TEMPLATES = [
 ]
 
 
+_LOCAL_DB_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
 def _database():
-    url = os.environ.get("DATABASE_URL", "")
-    if url.startswith("postgres"):
-        parsed = urlparse(url)
-        return {
-            "ENGINE": "django.db.backends.postgresql",
-            "NAME": parsed.path.lstrip("/"),
-            "USER": parsed.username,
-            "PASSWORD": parsed.password,
-            "HOST": parsed.hostname,
-            "PORT": parsed.port or 5432,
-        }
-    return {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / "db.sqlite3"}
+    url = os.environ.get("DATABASE_URL", "").strip()
+    if not url:
+        # SQLite lives on the container's disk, which free hosts wipe on every
+        # restart, so outside development it needs an explicit opt-in.
+        if not DEBUG and not _env_flag("DJANGO_ALLOW_SQLITE"):
+            raise ImproperlyConfigured(
+                "Set DATABASE_URL to a PostgreSQL URL when DJANGO_DEBUG is not 1 "
+                "(or DJANGO_ALLOW_SQLITE=1 to use the local SQLite file on purpose)."
+            )
+        return {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / "db.sqlite3"}
+    parsed = urlparse(url)
+    if parsed.scheme not in ("postgres", "postgresql"):
+        raise ImproperlyConfigured("DATABASE_URL must start with postgres:// or postgresql://.")
+    # Query parameters (sslmode, channel_binding, ...) go to libpq unchanged.
+    options = dict(parse_qsl(parsed.query))
+    host = parsed.hostname or ""
+    # Outside development, a remote database is reached over TLS unless the URL
+    # says otherwise. Loopback and single-label hosts (a Compose service such as
+    # "db") are private networks and keep libpq's default.
+    if not DEBUG and "sslmode" not in options and "." in host and host not in _LOCAL_DB_HOSTS:
+        options["sslmode"] = "require"
+    config = {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": unquote(parsed.path.lstrip("/")),
+        "USER": unquote(parsed.username or ""),
+        "PASSWORD": unquote(parsed.password or ""),
+        "HOST": host,
+        "PORT": parsed.port or 5432,
+    }
+    if options:
+        config["OPTIONS"] = options
+    return config
 
 
 DATABASES = {"default": _database()}
@@ -69,6 +139,11 @@ USE_I18N = True
 USE_TZ = True
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
+if not DEBUG:
+    # Serves collected static files (the admin's CSS and JS) from gunicorn;
+    # in development runserver already does this.
+    MIDDLEWARE.insert(MIDDLEWARE.index("django.middleware.security.SecurityMiddleware") + 1,
+                      "whitenoise.middleware.WhiteNoiseMiddleware")
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 GATE_URL = os.environ.get("GATE_URL", "http://127.0.0.1:8080")

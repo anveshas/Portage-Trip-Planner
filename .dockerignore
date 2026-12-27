@@ -1,0 +1,12 @@
+.git
+.github
+.venv
+.env
+**/__pycache__
+**/*.py[cod]
+**/.DS_Store
+web/db.sqlite3
+web/.gate-bin
+web/staticfiles
+k8s
+infra

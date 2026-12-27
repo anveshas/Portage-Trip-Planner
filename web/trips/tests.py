@@ -4,13 +4,14 @@ import math
 import os
 import re
 import subprocess
+import sys
 import time
 import urllib.request
 from pathlib import Path
 from unittest import mock
 
 from django.conf import settings
-from django.test import Client, TestCase
+from django.test import Client, TestCase, override_settings
 
 from trips.bedrock import build_bedrock_body, extract_text
 from trips.models import Itinerary, Trip
@@ -658,3 +659,208 @@ class PlanApiRegressionTests(TestCase):
         self.assertEqual(too_long.json(), {"error": "Choose a trip of 1 to 7 nights."})
         gate.assert_not_called()
         self.assertEqual(Trip.objects.count(), 0)
+
+
+class ProductionSettingsTests(TestCase):
+    """config/settings.py reads the environment when imported, so each case
+    loads it in a fresh interpreter with a controlled environment."""
+
+    PRODUCTION = {
+        "DJANGO_DEBUG": "0",
+        "DJANGO_SECRET_KEY": "test-" + "k" * 50,
+        "DJANGO_ALLOWED_HOSTS": "portage.example.com",
+        "DATABASE_URL": "postgres://portage:secret@db.example.com:5432/portage",
+    }
+    DUMP = (
+        "import json\n"
+        "from config import settings as s\n"
+        "print(json.dumps({'debug': s.DEBUG, 'hosts': s.ALLOWED_HOSTS,"
+        " 'origins': s.CSRF_TRUSTED_ORIGINS, 'db': s.DATABASES['default'],"
+        " 'middleware': s.MIDDLEWARE,"
+        " 'proxy': getattr(s, 'SECURE_PROXY_SSL_HEADER', None),"
+        " 'redirect': getattr(s, 'SECURE_SSL_REDIRECT', False),"
+        " 'exempt': getattr(s, 'SECURE_REDIRECT_EXEMPT', []),"
+        " 'cookies': [getattr(s, 'SESSION_COOKIE_SECURE', False), getattr(s, 'CSRF_COOKIE_SECURE', False)],"
+        " 'hsts': getattr(s, 'SECURE_HSTS_SECONDS', 0)}, default=str))\n"
+    )
+
+    def load(self, **env):
+        clean = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith(("DJANGO_", "DATABASE_URL", "RENDER_"))
+        }
+        clean.update(env)
+        return subprocess.run(
+            [sys.executable, "-c", self.DUMP],
+            cwd=settings.BASE_DIR,
+            env=clean,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def loaded(self, **env):
+        result = self.load(**env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def refused(self, message, **env):
+        result = self.load(**env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ImproperlyConfigured", result.stderr)
+        self.assertIn(message, result.stderr)
+
+    def test_development_defaults_are_unchanged(self):
+        config = self.loaded()
+        self.assertTrue(config["debug"])
+        self.assertEqual(config["hosts"], ["*"])
+        self.assertEqual(config["db"]["ENGINE"], "django.db.backends.sqlite3")
+        self.assertTrue(config["db"]["NAME"].endswith("db.sqlite3"))
+        self.assertIsNone(config["proxy"])
+        self.assertNotIn("whitenoise.middleware.WhiteNoiseMiddleware", config["middleware"])
+
+    def test_production_refuses_a_missing_or_published_secret(self):
+        env = {k: v for k, v in self.PRODUCTION.items() if k != "DJANGO_SECRET_KEY"}
+        self.refused("DJANGO_SECRET_KEY", **env)
+        self.refused("DJANGO_SECRET_KEY", **{**env, "DJANGO_SECRET_KEY": "dev-only-portage-secret"})
+        self.refused("DJANGO_SECRET_KEY", **{**env, "DJANGO_SECRET_KEY": "  "})
+
+    def test_production_requires_allowed_hosts(self):
+        env = {k: v for k, v in self.PRODUCTION.items() if k != "DJANGO_ALLOWED_HOSTS"}
+        self.refused("DJANGO_ALLOWED_HOSTS", **env)
+        self.refused("DJANGO_ALLOWED_HOSTS", **env, DJANGO_ALLOWED_HOSTS=" , ")
+        # On Render the platform's host name is used, never the development wildcard.
+        render = self.loaded(**env, RENDER_EXTERNAL_HOSTNAME="portage.onrender.com")
+        self.assertEqual(render["hosts"], ["portage.onrender.com"])
+        self.assertEqual(render["origins"], ["https://portage.onrender.com"])
+
+    def test_production_never_falls_back_to_sqlite_silently(self):
+        env = {k: v for k, v in self.PRODUCTION.items() if k != "DATABASE_URL"}
+        self.refused("DATABASE_URL", **env)
+        self.refused("DATABASE_URL", **env, DATABASE_URL="   ")
+        opted_in = self.loaded(**env, DJANGO_ALLOW_SQLITE="1")
+        self.assertEqual(opted_in["db"]["ENGINE"], "django.db.backends.sqlite3")
+
+    def test_unsupported_database_url_is_an_error_not_sqlite(self):
+        self.refused("postgres://", DATABASE_URL="mysql://u:p@db.example.com/portage")
+        self.refused("postgres://", DATABASE_URL="db.example.com/portage")
+
+    def test_database_url_is_parsed_with_tls_for_remote_hosts(self):
+        neon = self.loaded(**{
+            **self.PRODUCTION,
+            "DATABASE_URL": "postgresql://neon%40user:p%40ss%2Fw%3Ard@ep-x.ap-southeast-1.aws.neon.tech/neondb"
+                            "?sslmode=verify-full&channel_binding=require",
+        })["db"]
+        self.assertEqual(neon["ENGINE"], "django.db.backends.postgresql")
+        self.assertEqual(
+            [neon["NAME"], neon["USER"], neon["PASSWORD"], neon["HOST"], neon["PORT"]],
+            ["neondb", "neon@user", "p@ss/w:rd", "ep-x.ap-southeast-1.aws.neon.tech", 5432],
+        )
+        self.assertEqual(neon["OPTIONS"], {"sslmode": "verify-full", "channel_binding": "require"})
+
+        remote = self.loaded(**self.PRODUCTION)["db"]
+        self.assertEqual(remote["OPTIONS"], {"sslmode": "require"})
+        self.assertEqual(remote["PORT"], 5432)
+
+        # Docker Compose (host "db", DEBUG off) and loopback keep libpq's default.
+        for url in ("postgres://portage:portage@db:5432/portage", "postgres://p:p@127.0.0.1:5433/portage"):
+            local = self.loaded(**{**self.PRODUCTION, "DATABASE_URL": url})["db"]
+            self.assertNotIn("OPTIONS", local)
+        # In development nothing is added, as before.
+        dev = self.loaded(DATABASE_URL=self.PRODUCTION["DATABASE_URL"])["db"]
+        self.assertNotIn("OPTIONS", dev)
+        self.assertEqual([dev["USER"], dev["PASSWORD"], dev["NAME"]], ["portage", "secret", "portage"])
+
+    def test_https_behind_a_proxy_and_static_files(self):
+        plain = self.loaded(**self.PRODUCTION)
+        self.assertIsNone(plain["proxy"])
+        self.assertFalse(plain["redirect"])
+        middleware = plain["middleware"]
+        self.assertEqual(
+            middleware.index("whitenoise.middleware.WhiteNoiseMiddleware"),
+            middleware.index("django.middleware.security.SecurityMiddleware") + 1,
+        )
+        https = self.loaded(**self.PRODUCTION, DJANGO_HTTPS="1")
+        self.assertEqual(https["proxy"], ["HTTP_X_FORWARDED_PROTO", "https"])
+        self.assertTrue(https["redirect"])
+        self.assertEqual(https["cookies"], [True, True])
+        self.assertEqual(https["hsts"], 31536000)
+        for path in ("health", "health/ready"):
+            self.assertTrue(any(re.match(pattern, path) for pattern in https["exempt"]), path)
+        self.assertFalse(any(re.match(pattern, "") for pattern in https["exempt"]))
+        self.assertFalse(any(re.match(pattern, "api/v1/plan") for pattern in https["exempt"]))
+
+
+@override_settings(ALLOWED_HOSTS=["portage.example.com"])
+class HttpsProxyCsrfTests(TestCase):
+    """The browser form behind a proxy that ends TLS (like Render) and forwards plain HTTP."""
+
+    def submit(self, origins=()):
+        browser = Client(enforce_csrf_checks=True, HTTP_HOST="portage.example.com")
+        with override_settings(CSRF_TRUSTED_ORIGINS=list(origins)):
+            token = browser.get("/").cookies["csrftoken"].value
+            with mock.patch("trips.views.plan_trip", return_value=default_plan()):
+                return browser.post(
+                    "/",
+                    {**FORM, "csrfmiddlewaretoken": token},
+                    HTTP_ORIGIN="https://portage.example.com",
+                    HTTP_X_FORWARDED_PROTO="https",
+                )
+
+    def test_form_is_rejected_without_proxy_settings(self):
+        self.assertEqual(self.submit().status_code, 403)
+
+    @override_settings(SECURE_PROXY_SSL_HEADER=("HTTP_X_FORWARDED_PROTO", "https"))
+    def test_form_works_when_the_proxy_header_is_trusted(self):
+        response = self.submit()
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "fits the budget")
+
+    def test_form_works_with_a_trusted_origin(self):
+        response = self.submit(origins=["https://portage.example.com"])
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "fits the budget")
+
+    def test_csrf_still_rejects_other_origins(self):
+        browser = Client(enforce_csrf_checks=True, HTTP_HOST="portage.example.com")
+        with override_settings(SECURE_PROXY_SSL_HEADER=("HTTP_X_FORWARDED_PROTO", "https"),
+                               CSRF_TRUSTED_ORIGINS=["https://portage.example.com"]):
+            token = browser.get("/").cookies["csrftoken"].value
+            with mock.patch("trips.views.plan_trip", return_value=default_plan()) as gate:
+                response = browser.post(
+                    "/",
+                    {**FORM, "csrfmiddlewaretoken": token},
+                    HTTP_ORIGIN="https://evil.example.net",
+                    HTTP_X_FORWARDED_PROTO="https",
+                )
+        self.assertEqual(response.status_code, 403)
+        gate.assert_not_called()
+
+
+@override_settings(ALLOWED_HOSTS=["portage.example.com"])
+class HealthCheckHostTests(TestCase):
+    """Health checkers call the container by internal address; other paths keep host validation."""
+
+    def test_health_answers_any_host_header(self):
+        for host in ("127.0.0.1:10000", "10.0.0.7", "localhost"):
+            response = Client(HTTP_HOST=host).get("/health")
+            self.assertEqual(response.status_code, 200, host)
+            self.assertEqual(response.json(), {"status": "ok"})
+
+    def test_ready_answers_any_host_header_and_still_checks_the_planner(self):
+        internal = Client(HTTP_HOST="127.0.0.1:10000")
+        with mock.patch("trips.views.healthy", return_value=True):
+            self.assertEqual(internal.get("/health/ready").json(), {"status": "ok", "gate": "ok"})
+        with mock.patch("trips.views.healthy", side_effect=OSError("connection refused")):
+            down = internal.get("/health/ready")
+        self.assertEqual(down.status_code, 503)
+        self.assertEqual(down.json(), {"status": "degraded", "gate": "connection refused"})
+
+    def test_other_paths_and_methods_still_validate_the_host(self):
+        internal = Client(HTTP_HOST="127.0.0.1:10000")
+        self.assertEqual(internal.get("/").status_code, 400)
+        self.assertEqual(internal.get("/health/").status_code, 400)
+        self.assertEqual(internal.get("/admin/login/").status_code, 400)
+        self.assertEqual(internal.post("/health").status_code, 400)
+        self.assertEqual(Client(HTTP_HOST="portage.example.com").get("/").status_code, 200)
