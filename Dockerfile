@@ -36,6 +36,9 @@ ENV PORT=8000 \
     GATE_PORT=8080 \
     GATE_URL=http://127.0.0.1:8080 \
     DJANGO_DEBUG=0
+# gunicorn 27 opens a control socket under $XDG_RUNTIME_DIR, else $HOME/.gunicorn;
+# HOME is /app, which the portage user can't write, so point it at /tmp.
+ENV XDG_RUNTIME_DIR=/tmp
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD python -c "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/health/ready' % os.environ.get('PORT','8000'), timeout=4)"
