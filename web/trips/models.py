@@ -2,8 +2,9 @@ from django.db import models
 
 
 class Trip(models.Model):
-    origin = models.CharField(max_length=8)
-    destination = models.CharField(max_length=8)
+    # A code (DEL, IN-1253986) or a name as typed (Udaipur, Rajasthan).
+    origin = models.CharField(max_length=80)
+    destination = models.CharField(max_length=80)
     start_date = models.DateField()
     end_date = models.DateField()
     travelers = models.PositiveSmallIntegerField()

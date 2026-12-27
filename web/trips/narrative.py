@@ -58,6 +58,13 @@ def narrate(plan):
         parts.append(plan["adjustment"])
     parts.append(f"{plan.get('route', 'This trip')}.")
     for leg in plan.get("legs") or []:
+        if leg.get("source") == "estimated":
+            # An estimate has no service number, so none is printed.
+            parts.append(
+                f"{leg['carrier']}, {leg['from_name']} to {leg['to_name']} on {leg['date']}, "
+                f"₹{leg['total']:,} ({leg.get('quote') or leg['source']})."
+            )
+            continue
         parts.append(
             f"{leg['carrier']} {leg['id']} {leg['from_name']} to {leg['to_name']} on {leg['date']}, "
             f"₹{leg['total']:,} ({leg.get('quote') or leg['source']})."

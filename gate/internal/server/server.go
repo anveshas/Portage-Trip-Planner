@@ -3,12 +3,16 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"portage/gate/internal/catalog"
+	"portage/gate/internal/places"
 	"portage/gate/internal/plan"
 	"portage/gate/internal/provider"
 )
@@ -51,6 +55,9 @@ func New() http.Handler {
 	if flights.Enabled() {
 		providerName = "amadeus-test"
 	}
+	// Load the embedded place data now: the first search is not slowed, and a
+	// broken data file stops the gate at start rather than on a request.
+	places.Default()
 	selfTotal, selfStatus := selfCheck(inventory)
 	state := &stats{}
 	mux := http.NewServeMux()
@@ -61,6 +68,7 @@ func New() http.Handler {
 			"service":          "portage-gate",
 			"flight_provider":  providerName,
 			"inventory_rides":  len(inventory.Transports),
+			"places":           len(places.Default().Places),
 			"self_check":       map[bool]string{true: "passed", false: "failed"}[selfStatus == "ok"],
 			"self_check_total": selfTotal,
 			"plans":            state.plans,
@@ -77,6 +85,45 @@ func New() http.Handler {
 			status = http.StatusServiceUnavailable
 		}
 		writeJSON(w, status, body)
+	})
+	mux.HandleFunc("GET /v1/cities", func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query().Get("q")
+		limit := 10
+		if raw := r.URL.Query().Get("limit"); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < 1 || n > 25 {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "limit must be 1 to 25"})
+				return
+			}
+			limit = n
+		}
+		if len(query) > 80 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "search text is too long"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"query":       strings.TrimSpace(query),
+			"results":     places.Default().Search(query, limit),
+			"attribution": attribution,
+		})
+	})
+	mux.HandleFunc("GET /v1/cities/resolve", func(w http.ResponseWriter, r *http.Request) {
+		text := r.URL.Query().Get("name")
+		if len(text) > 80 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "search text is too long"})
+			return
+		}
+		place, err := places.Default().Resolve(text)
+		if err != nil {
+			body := map[string]any{"error": err.Error()}
+			var re *places.ResolveError
+			if errors.As(err, &re) && len(re.Matches) > 0 {
+				body["matches"] = re.Matches
+			}
+			writeJSON(w, http.StatusNotFound, body)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"place": place, "attribution": attribution})
 	})
 	mux.HandleFunc("POST /v1/plan", func(w http.ResponseWriter, r *http.Request) {
 		var request plan.Request
@@ -98,6 +145,8 @@ func New() http.Handler {
 	})
 	return mux
 }
+
+const attribution = "City data © GeoNames (geonames.org), CC BY 4.0. Airport locations: OurAirports, public domain."
 
 func selfCheck(inventory catalog.Inventory) (int, string) {
 	result, err := plan.Build(context.Background(), inventory, nil, plan.Request{

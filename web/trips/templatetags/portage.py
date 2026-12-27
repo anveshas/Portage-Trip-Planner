@@ -104,3 +104,9 @@ def stamp(value):
     sign = "+" if offset >= timedelta(0) else "-"
     minutes = abs(int(offset.total_seconds())) // 60
     return f"{text} UTC{sign}{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+@register.filter
+def count_source(rows, source):
+    """How many legs, stays or lines carry this source. Display only."""
+    return sum(1 for row in rows or [] if isinstance(row, dict) and row.get("source") == source)

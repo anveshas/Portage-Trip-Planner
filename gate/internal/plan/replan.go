@@ -7,10 +7,15 @@ import (
 	"time"
 
 	"portage/gate/internal/catalog"
+	"portage/gate/internal/places"
 	"portage/gate/internal/provider"
 )
 
 func Build(ctx context.Context, inventory catalog.Inventory, flights provider.Flights, req Request) (Result, error) {
+	req, err := resolveRequest(req)
+	if err != nil {
+		return Result{}, err
+	}
 	if err := checkRequest(req); err != nil {
 		return Result{}, err
 	}
@@ -124,6 +129,12 @@ func explainMiss(ctx context.Context, inventory catalog.Inventory, flights provi
 }
 
 func dateSuggestions(ctx context.Context, flights provider.Flights, missed routeMiss, travelers int) []Suggestion {
+	if usesEstimates(missed.From, missed.To) {
+		return []Suggestion{{
+			Label:  "Another city",
+			Detail: "Estimates do not change with the date. Pick a place within 650 road km, or one near an airport with scheduled flights, or add a city in between.",
+		}}
+	}
 	note := Suggestion{
 		Label:  "Another date",
 		Detail: sampleDateNote(missed.From, missed.To),
@@ -157,7 +168,58 @@ func dateSuggestions(ctx context.Context, flights provider.Flights, missed route
 	return suggestions
 }
 
+// resolveRequest turns the origin and each stop from a code, a label, a name
+// or a common alternative spelling into a place code. Codes the planner
+// already knows pass through unchanged.
+func resolveRequest(req Request) (Request, error) {
+	resolve := func(text string) (string, error) {
+		if isSample(text) {
+			return text, nil
+		}
+		// Three capital letters are a city code ("DEL"), never a name, so an
+		// unknown code such as "PAR" is an error rather than a village called Par.
+		if codeLike(text) {
+			return "", fmt.Errorf("unknown city %s", text)
+		}
+		place, err := places.Default().Resolve(text)
+		if err != nil {
+			return "", err
+		}
+		return place.Code, nil
+	}
+	next := req
+	origin, err := resolve(req.Origin)
+	if err != nil {
+		return Request{}, err
+	}
+	next.Origin = origin
+	next.Stops = make([]Stop, len(req.Stops))
+	for i, stop := range req.Stops {
+		code, err := resolve(stop.City)
+		if err != nil {
+			return Request{}, err
+		}
+		next.Stops[i] = Stop{City: code, Nights: stop.Nights}
+	}
+	return next, nil
+}
+
+func codeLike(text string) bool {
+	if len(text) != 3 {
+		return false
+	}
+	for _, r := range text {
+		if r < 'A' || r > 'Z' {
+			return false
+		}
+	}
+	return true
+}
+
 func cheaperShapes(req Request) []Request {
+	if len(req.Stops) > 2 {
+		return longerTripShapes(req)
+	}
 	var shapes []Request
 	if len(req.Stops) == 1 {
 		for nights := req.Stops[0].Nights; nights >= 1; nights-- {
@@ -178,6 +240,45 @@ func cheaperShapes(req Request) []Request {
 	}
 	for nights := req.Stops[1].Nights; nights >= 1; nights-- {
 		shapes = append(shapes, withStops(req, []Stop{{City: req.Stops[1].City, Nights: nights}}))
+	}
+	return shapes
+}
+
+// longerTripShapes is the over-budget search for 3 to 5 cities. Trying every
+// combination of nights would mean up to 4^5 builds for each choice of
+// cities, so it tries a bounded set instead: the full trip with one stay
+// shortened at a time, then every order-preserving choice of the requested
+// cities (at most 31) with their requested nights and with one night each.
+// Shapes that break the request rules, such as the same city twice in a row
+// or ending where the trip starts, are left out.
+func longerTripShapes(req Request) []Request {
+	stops := req.Stops
+	var shapes []Request
+	keep := func(list []Stop) {
+		candidate := withStops(req, list)
+		if checkRequest(candidate) == nil {
+			shapes = append(shapes, candidate)
+		}
+	}
+	for i := range stops {
+		for nights := stops[i].Nights - 1; nights >= 1; nights-- {
+			next := append([]Stop{}, stops...)
+			next[i].Nights = nights
+			keep(next)
+		}
+	}
+	for mask := (1 << len(stops)) - 1; mask >= 1; mask-- {
+		var chosen, ones []Stop
+		for i, stop := range stops {
+			if mask&(1<<i) != 0 {
+				chosen = append(chosen, stop)
+				ones = append(ones, Stop{City: stop.City, Nights: 1})
+			}
+		}
+		keep(chosen)
+		if !sameStops(chosen, ones) {
+			keep(ones)
+		}
 	}
 	return shapes
 }

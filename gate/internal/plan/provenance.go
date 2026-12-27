@@ -33,6 +33,14 @@ func describe(kind, source string) (providerName, quote string) {
 	case "live":
 		return "Amadeus test", "Amadeus test search result, not a guaranteed fare and not commercial availability"
 	case "estimated":
+		switch kind {
+		case "hotel":
+			return "Portage estimate model", "illustrative rate from city size; not a real hotel, price or reservation, and cannot be booked"
+		case "bus":
+			return "Portage estimate model", "illustrative cost from road distance; placeholder times, not a timetable; no bus operator or route was checked, and it cannot be booked"
+		case "flight":
+			return "Portage estimate model", "illustrative cost from distance between the nearest airports; no airline, route, timetable or fare was checked, and it cannot be booked"
+		}
 		return "Portage cost rules", "estimate, not a receipt"
 	case "calculated":
 		return "Portage cost rules", "calculated from the booked lines"
@@ -45,8 +53,13 @@ func describe(kind, source string) (providerName, quote string) {
 }
 
 func transportLine(leg Leg) Line {
+	label := leg.Carrier + " " + leg.ID + " " + leg.FromName + " to " + leg.ToName
+	if leg.Source == "estimated" {
+		// An estimate has no service number; its ID is only a key.
+		label = leg.Carrier + ", " + leg.FromName + " to " + leg.ToName
+	}
 	return Line{
-		Kind: leg.Mode, Label: leg.Carrier + " " + leg.ID + " " + leg.FromName + " to " + leg.ToName,
+		Kind: leg.Mode, Label: label,
 		Amount: leg.Total, Source: leg.Source, Counted: true,
 	}
 }
@@ -66,6 +79,7 @@ func finish(result *Result, retrieved time.Time) {
 	}
 	sampleRide := false
 	liveRide := false
+	estimatedPrice := false
 	for i := range result.Legs {
 		providerName, quote := describe(result.Legs[i].Mode, result.Legs[i].Source)
 		result.Legs[i].Provider = providerName
@@ -78,11 +92,17 @@ func finish(result *Result, retrieved time.Time) {
 		if result.Legs[i].Source == "live" {
 			liveRide = true
 		}
+		if result.Legs[i].Source == "estimated" {
+			estimatedPrice = true
+		}
 	}
 	for i := range result.Stays {
 		result.Stays[i].Provider, result.Stays[i].Quote = describe("hotel", result.Stays[i].Source)
 		result.Stays[i].RetrievedAt = stamp
 		result.Stays[i].Currency, result.Stays[i].DataStatus, result.Stays[i].ExpiresAt = quoteMeta(result.Stays[i].Source, retrieved)
+		if result.Stays[i].Source == "estimated" {
+			estimatedPrice = true
+		}
 	}
 	for i := range result.Lines {
 		result.Lines[i].Provider, result.Lines[i].Quote = describe(result.Lines[i].Kind, result.Lines[i].Source)
@@ -100,6 +120,9 @@ func finish(result *Result, retrieved time.Time) {
 	var notes []string
 	if sampleRide {
 		notes = append(notes, "Rides marked sample are from the Portage development inventory, retrieved at "+stamp+". They are not confirmed tickets.")
+	}
+	if estimatedPrice {
+		notes = append(notes, "Rides and hotels marked estimated are illustrative costs that Portage works out from distance and city size. Portage has not checked that any such flight, bus, route or hotel exists, and their departure times are placeholders, not timetables. They are not available services and cannot be booked.")
 	}
 	if liveRide {
 		notes = append(notes, "Rides marked live are Amadeus test search results, retrieved at "+stamp+". A test search is not commercial availability and the fare can change before booking.")

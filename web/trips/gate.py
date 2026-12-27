@@ -1,5 +1,6 @@
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from django.conf import settings
@@ -26,3 +27,13 @@ def healthy():
             return False
         body = json.load(response)
         return body.get("status") == "ok" and body.get("self_check") == "passed"
+
+
+def search_cities(query, limit=10):
+    url = settings.GATE_URL.rstrip("/") + "/v1/cities?" + urllib.parse.urlencode({"q": query, "limit": limit})
+    try:
+        with urllib.request.urlopen(url, timeout=3) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as exc:
+        detail = json.loads(exc.read().decode() or "{}")
+        raise RuntimeError(detail.get("error") or "the planner rejected the search") from exc

@@ -7,9 +7,11 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"portage/gate/internal/catalog"
+	"portage/gate/internal/places"
 	"portage/gate/internal/provider"
 )
 
@@ -21,6 +23,9 @@ const (
 
 var ist = time.FixedZone("IST", 5*3600+30*60)
 
+// cityNames are the four sample cities. Hops between two of them use only the
+// sample inventory (and Amadeus, when enabled); any other place in India is
+// priced by the estimate rules in estimate.go.
 var cityNames = map[string]string{
 	"DEL": "Delhi",
 	"JAI": "Jaipur",
@@ -136,6 +141,7 @@ type Rules struct {
 	Timing               string   `json:"timing"`
 	Ranking              []string `json:"ranking"`
 	PrimaryDestination   string   `json:"primary_destination"`
+	Estimates            string   `json:"estimates"`
 }
 
 type Report struct {
@@ -258,6 +264,7 @@ func buildExact(ctx context.Context, inventory catalog.Inventory, flights provid
 			Timing:               "connections use departure and arrival instants, including time zones; an overnight arrival is not booked",
 			Ranking:              []string{"most requested cities", "keep the last requested city", "most nights", "lower cost"},
 			PrimaryDestination:   "the last city in the request",
+			Estimates:            estimateRules,
 		},
 	}
 
@@ -296,7 +303,7 @@ func buildExact(ctx context.Context, inventory catalog.Inventory, flights provid
 			result.Legs = append(result.Legs, leg)
 			result.Lines = append(result.Lines, transportLine(leg))
 			result.Steps = append(result.Steps, Step{
-				Agent: "transport", Action: "chose " + leg.Carrier + " " + leg.ID,
+				Agent: "transport", Action: legAction(leg),
 				Detail: leg.Why + fmt.Sprintf(" Group total ₹%d.", leg.Total),
 			})
 		}
@@ -304,8 +311,15 @@ func buildExact(ctx context.Context, inventory catalog.Inventory, flights provid
 		arrived, _ = time.Parse(time.RFC3339, leg.Arrive)
 
 		hotel, err := cheapestHotel(inventory.HotelsIn(stop.City))
+		hotelSource := "sample"
+		var tier hotelTier
 		if err != nil {
-			return Result{}, fmt.Errorf("no hotel in %s", cityName(stop.City))
+			place, ok := places.Default().Lookup(stop.City)
+			if !ok {
+				return Result{}, fmt.Errorf("no hotel in %s", cityName(stop.City))
+			}
+			hotel, tier = estimatedHotel(place)
+			hotelSource = "estimated"
 		}
 		checkIn := cursor
 		checkOut := cursor.AddDate(0, 0, stop.Nights)
@@ -316,17 +330,29 @@ func buildExact(ctx context.Context, inventory catalog.Inventory, flights provid
 			City: stop.City, CityName: cityName(stop.City), HotelID: hotel.ID, Name: hotel.Name, Area: hotel.Area,
 			CheckIn: checkIn.Format("2006-01-02"), CheckOut: checkOut.Format("2006-01-02"),
 			Nights: stop.Nights, Rooms: rooms, Nightly: hotel.Nightly, RoomTotal: roomTotal,
-			TaxRate: rate, Tax: tax, Source: "sample",
+			TaxRate: rate, Tax: tax, Source: hotelSource,
 		}
 		result.Stays = append(result.Stays, stay)
 		result.Lines = append(result.Lines,
-			Line{Kind: "hotel", Label: hotel.Name + " for " + stay.CheckIn, Amount: roomTotal, Source: "sample", Counted: true},
+			Line{Kind: "hotel", Label: hotel.Name + " for " + stay.CheckIn, Amount: roomTotal, Source: hotelSource, Counted: true},
 			Line{Kind: "tax", Label: fmt.Sprintf("Hotel tax, %d%% of %s", rate, hotel.Name), Amount: tax, Source: "calculated", Counted: true},
 		)
-		result.Steps = append(result.Steps, Step{
-			Agent: "stay", Action: "chose " + hotel.Name,
-			Detail: fmt.Sprintf("cheapest room in %s, ₹%d a night, %d room, %d%% tax ₹%d. Dearer rooms were left out.", cityName(stop.City), hotel.Nightly, rooms, rate, tax),
-		})
+		if hotelSource == "estimated" {
+			result.Steps = append(result.Steps, Step{
+				Agent: "stay", Action: "used an illustrative hotel estimate",
+				Detail: fmt.Sprintf("no sample hotel in %s, so the illustrative rate for a %s is used: ₹%d a night, %d room, %d%% tax ₹%d. This is not a real hotel or price.", cityName(stop.City), tier.kind, hotel.Nightly, rooms, rate, tax),
+			})
+			result.Alternatives = append(result.Alternatives, Alternative{
+				From: stop.City, To: stop.City, Label: "Illustrative comfort hotel estimate in " + cityName(stop.City),
+				PerPerson: comfortNightly(hotel.Nightly), Source: "estimated",
+				Reason: "illustrative dearer tier per room per night, not a real hotel and not booked",
+			})
+		} else {
+			result.Steps = append(result.Steps, Step{
+				Agent: "stay", Action: "chose " + hotel.Name,
+				Detail: fmt.Sprintf("cheapest room in %s, ₹%d a night, %d room, %d%% tax ₹%d. Dearer rooms were left out.", cityName(stop.City), hotel.Nightly, rooms, rate, tax),
+			})
+		}
 		for _, other := range inventory.HotelsIn(stop.City) {
 			if other.ID == hotel.ID || other.Nightly <= 0 {
 				continue
@@ -369,7 +395,7 @@ func buildExact(ctx context.Context, inventory catalog.Inventory, flights provid
 		result.Legs = append(result.Legs, leg)
 		result.Lines = append(result.Lines, transportLine(leg))
 		result.Steps = append(result.Steps, Step{
-			Agent: "transport", Action: "chose " + leg.Carrier + " " + leg.ID,
+			Agent: "transport", Action: legAction(leg),
 			Detail: leg.Why + fmt.Sprintf(" Group total ₹%d.", leg.Total),
 		})
 	}
@@ -435,6 +461,13 @@ func buildExact(ctx context.Context, inventory catalog.Inventory, flights provid
 	return result, nil
 }
 
+func legAction(leg Leg) string {
+	if leg.Source == "estimated" {
+		return "used an " + strings.ToLower(leg.Carrier[:1]) + leg.Carrier[1:] + " (not a real service)"
+	}
+	return "chose " + leg.Carrier + " " + leg.ID
+}
+
 func statusWord(valid bool) string {
 	if valid {
 		return "passed"
@@ -456,16 +489,16 @@ func checkRequest(req Request) error {
 	if req.Budget <= 0 {
 		return fmt.Errorf("budget must be greater than zero")
 	}
-	if len(req.Stops) < 1 || len(req.Stops) > 2 {
-		return fmt.Errorf("plan one or two cities")
+	if len(req.Stops) < 1 || len(req.Stops) > maxStops {
+		return fmt.Errorf("plan one to %d cities", maxStops)
 	}
-	if _, ok := cityNames[req.Origin]; !ok {
+	if !knownCity(req.Origin) {
 		return fmt.Errorf("unknown city %s", req.Origin)
 	}
 	nights := 0
 	previous := req.Origin
 	for _, stop := range req.Stops {
-		if _, ok := cityNames[stop.City]; !ok {
+		if !knownCity(stop.City) {
 			return fmt.Errorf("unknown city %s", stop.City)
 		}
 		if stop.City == previous {
@@ -480,7 +513,30 @@ func checkRequest(req Request) error {
 	if nights > 7 {
 		return fmt.Errorf("trips must be 7 nights or shorter")
 	}
+	// Every trip already ends with the ride back to the origin, so a last stop in
+	// the origin would price a ride from a city to itself. The original planner
+	// never booked that shape either (it failed with "no hotel in Delhi" or an
+	// unbooked Mumbai → Mumbai hop). Visiting the origin mid-trip is allowed.
+	if last := req.Stops[len(req.Stops)-1].City; last == req.Origin {
+		meant := []string{cityName(req.Origin)}
+		for _, stop := range req.Stops[:len(req.Stops)-1] {
+			meant = append(meant, cityName(stop.City))
+		}
+		meant = append(meant, cityName(req.Origin))
+		return fmt.Errorf("the last city can't also be the starting city, %s: every trip already ends with the ride back there. Leave %s out as the last city and the plan is %s", cityName(req.Origin), cityName(req.Origin), strings.Join(meant, " → "))
+	}
 	return nil
+}
+
+// maxStops is the most cities one trip can stay in.
+const maxStops = 5
+
+func knownCity(code string) bool {
+	if isSample(code) {
+		return true
+	}
+	_, ok := places.Default().Lookup(code)
+	return ok && code == strings.ToUpper(code)
 }
 
 func chooseLeg(ctx context.Context, inventory catalog.Inventory, flights provider.Flights, from, to, date string, travelers int, previous time.Time, previousStation string, first bool) (Leg, []Alternative, int, error) {
@@ -495,7 +551,18 @@ func chooseLeg(ctx context.Context, inventory catalog.Inventory, flights provide
 		}
 		options = append(options, opt)
 	}
-	if flights != nil && flights.Enabled() {
+	estimates := usesEstimates(from, to)
+	if estimates {
+		fromPlace, ok1 := places.Default().Lookup(from)
+		toPlace, ok2 := places.Default().Lookup(to)
+		if ok1 && ok2 {
+			opts, late := estimatedOptions(fromPlace, toPlace, date, travelers)
+			options = append(options, opts...)
+			skipped = append(skipped, late...)
+			skipped = append(skipped, estimatedTrain(fromPlace, toPlace))
+		}
+	}
+	if !estimates && flights != nil && flights.Enabled() {
 		offers, err := flights.Search(ctx, provider.Query{Origin: from, Destination: to, Date: date, Travelers: travelers})
 		if err != nil {
 			failures++
@@ -538,16 +605,20 @@ func chooseLeg(ctx context.Context, inventory catalog.Inventory, flights provide
 		blocked[alt.Label+"|"+alt.Source] = true
 	}
 	for _, opt := range options {
-		label := opt.carrier + " " + opt.id
+		label := optionLabel(opt)
 		if opt.id == chosen.id && opt.source == chosen.source {
 			continue
 		}
 		if blocked[label+"|"+opt.source] {
 			continue
 		}
+		reason := "not the cheapest option that can be booked"
+		if opt.source == "estimated" {
+			reason = "the same illustrative estimate at another placeholder time, not a real departure"
+		}
 		skipped = append(skipped, Alternative{
 			From: from, To: to, Label: label, PerPerson: opt.perPerson, Source: opt.source,
-			Reason: "not the cheapest option that can be booked",
+			Reason: reason,
 		})
 	}
 	leg := Leg{
@@ -558,7 +629,19 @@ func chooseLeg(ctx context.Context, inventory catalog.Inventory, flights provide
 		PerPerson: chosen.perPerson, Total: chosen.total, Source: chosen.source,
 		Why: fmt.Sprintf("cheapest same-day %s that clears the transfer buffer, %s fare", chosen.mode, chosen.source),
 	}
+	if chosen.source == "estimated" {
+		leg.Why = estimateWhy(chosen.mode, chosen.fromStation, chosen.toStation)
+	}
 	return leg, skipped, failures, nil
+}
+
+// optionLabel names a ride in the "Not booked" list. An estimate has no
+// service number, so it is named by its placeholder departure time.
+func optionLabel(opt option) string {
+	if opt.source == "estimated" {
+		return opt.carrier + " at placeholder time " + opt.depart.Format("15:04")
+	}
+	return opt.carrier + " " + opt.id
 }
 
 func selectOption(options []option, previous time.Time, previousStation string, first bool) (*option, []Alternative) {
@@ -572,7 +655,7 @@ func selectOption(options []option, previous time.Time, previousStation string, 
 			}
 			if opt.depart.Sub(previous) < need {
 				rejected = append(rejected, Alternative{
-					From: "", To: "", Label: opt.carrier + " " + opt.id, PerPerson: opt.perPerson, Source: opt.source,
+					From: "", To: "", Label: optionLabel(*opt), PerPerson: opt.perPerson, Source: opt.source,
 					Reason: "departs before the transfer buffer after the previous arrival",
 				})
 				continue
@@ -651,9 +734,14 @@ func cheapestHotel(hotels []catalog.Hotel) (catalog.Hotel, error) {
 	return priced[0], nil
 }
 
+// cityName is the short name for a sample city, and the full label
+// ("Udaipur, Rajasthan") for any other place, so it is clear which one is meant.
 func cityName(code string) string {
 	if name, ok := cityNames[code]; ok {
 		return name
+	}
+	if place, ok := places.Default().Lookup(code); ok {
+		return place.Label
 	}
 	return code
 }

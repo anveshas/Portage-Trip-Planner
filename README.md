@@ -7,6 +7,7 @@ The project uses **Go** for itinerary planning and cost calculations, **Django**
 
 ## Features
 
+- **Any city or town in India:** Type any of about 7,200 places with 1,000 people or more, in every state and union territory, including old names and other spellings (Bombay, Madras, Panjim). Up to five cities and seven nights per trip.
 - **Budget-aware planning:** Calculates transport, hotel rooms, hotel taxes, meals, local transport, and contingency for the entire group.
 - **Connection validation:** Checks departure and arrival times, transfer buffers, and overnight travel constraints.
 - **Alternative itineraries:** Evaluates shorter stays and reduced-city options when the requested trip exceeds the budget.
@@ -144,11 +145,16 @@ export MODEL_PROVIDER=bedrock
 
 Portage is a **planning prototype, not a ticket-booking service**.
 
-- Built-in transport fares and hotel rates are sample data.
+- Built-in transport fares and hotel rates are sample data, and only cover Delhi, Jaipur, Mumbai and Goa.
+- Rides and hotels for every other place are **estimates** from distance and city size. An estimated bus, flight, departure time or hotel is not a real service, timetable, fare or room, and is always labelled `estimated`.
 - Amadeus integration uses test-environment searches, not guaranteed bookable fares.
 - Hotel prices remain sample data, even when flight search is enabled.
 - Train options are informational estimates and are not searched or booked.
 - The generated itinerary is a planning estimate, not a confirmed reservation.
+
+## Data Attribution
+
+City and town data © [GeoNames](https://www.geonames.org/), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Airport locations from [OurAirports](https://ourairports.com/data/), public domain. See [`gate/internal/places/NOTICE`](gate/internal/places/NOTICE) for the files used, the changes made, and checksums.
 
 ## Project Documentation
 

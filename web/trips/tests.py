@@ -864,3 +864,260 @@ class HealthCheckHostTests(TestCase):
         self.assertEqual(internal.get("/admin/login/").status_code, 400)
         self.assertEqual(internal.post("/health").status_code, 400)
         self.assertEqual(Client(HTTP_HOST="portage.example.com").get("/").status_code, 200)
+
+
+# ---------------------------------------------------------------------------
+# Any city or town in India (GeoNames data in the gate), up to five stops.
+# ---------------------------------------------------------------------------
+
+
+class CitySearchProxyTests(TestCase):
+    """/api/v1/cities passes searches to the gate and returns only display fields."""
+
+    GATE_BODY = {
+        "query": "udai",
+        "attribution": "City data © GeoNames (geonames.org), CC BY 4.0. Airport locations: OurAirports, public domain.",
+        "results": [{
+            "code": "IN-1253986", "name": "Udaipur", "label": "Udaipur, Rajasthan", "state": "Rajasthan",
+            "state_kind": "state", "population": 451100, "airport": "UDR", "lat": 24.57, "lon": 73.69,
+        }],
+    }
+
+    def test_search_returns_display_fields_and_attribution(self):
+        with mock.patch("trips.views.search_cities", return_value=copy.deepcopy(self.GATE_BODY)) as gate:
+            response = self.client.get("/api/v1/cities", {"q": "udai"})
+        self.assertEqual(response.status_code, 200)
+        gate.assert_called_once_with("udai")
+        body = response.json()
+        self.assertEqual(body["results"][0]["label"], "Udaipur, Rajasthan")
+        self.assertNotIn("lat", body["results"][0])
+        self.assertIn("GeoNames", body["attribution"])
+        self.assertIn("max-age", response["Cache-Control"])
+
+    def test_short_long_and_failed_searches(self):
+        with mock.patch("trips.views.search_cities") as gate:
+            self.assertEqual(self.client.get("/api/v1/cities", {"q": "u"}).json()["results"], [])
+            self.assertEqual(self.client.get("/api/v1/cities").json()["results"], [])
+            self.assertEqual(self.client.get("/api/v1/cities", {"q": "x" * 81}).status_code, 400)
+        gate.assert_not_called()
+        with mock.patch("trips.views.search_cities", side_effect=OSError("connection refused")):
+            down = self.client.get("/api/v1/cities", {"q": "goa"})
+        self.assertEqual(down.status_code, 503)
+        self.assertEqual(down.json()["results"], [])
+        self.assertEqual(self.client.post("/api/v1/cities", {"q": "goa"}).status_code, 405)
+
+
+class CityFormTests(TestCase):
+    """The form takes typed names, keeps working without JavaScript, and allows up to five cities."""
+
+    def test_page_offers_typed_cities_suggestions_and_attribution(self):
+        page = self.client.get("/").content.decode()
+        for name in ("origin", "stop1_city", "stop2_city"):
+            self.assertRegex(page, rf'<input type="text" name="{name}"[^>]* list="city-options"')
+        self.assertIn('<datalist id="city-options">', page)
+        self.assertIn('<option value="Udaipur, Rajasthan"></option>', page)
+        self.assertIn('value="Delhi"', page)
+        self.assertIn("Up to five cities, seven nights in total.", page)
+        self.assertNotIn("<select", page)
+        footer = page[page.index('id="attribution"'):]
+        for text in ("GeoNames", "CC BY 4.0", "https://creativecommons.org/licenses/by/4.0/", "OurAirports", "public domain",
+                     "provided as is, without warranty", "keeps places in India only",
+                     "not real services, timetables, fares or hotel rooms", "an airport nearby does not mean an airline flies the route"):
+            self.assertIn(text, footer)
+
+    def test_names_pass_to_the_gate_as_typed(self):
+        data = {**FORM, "origin": "  New   Delhi ", "stop1_city": "Udaipur, Rajasthan", "stop2_city": "Bombay"}
+        with mock.patch("trips.views.plan_trip", return_value=default_plan()) as gate:
+            response = self.client.post("/", data)
+        self.assertEqual(response.status_code, 200)
+        sent = gate.call_args.args[0]
+        self.assertEqual(sent["origin"], "New Delhi")
+        self.assertEqual(sent["stops"], [{"city": "Udaipur, Rajasthan", "nights": 2}, {"city": "Bombay", "nights": 2}])
+        trip = Trip.objects.get()
+        self.assertEqual((trip.origin, trip.destination), ("New Delhi", "Bombay"))
+
+    def test_five_cities_from_the_scripted_fields(self):
+        data = {**FORM, "stop1_nights": "1", "stop2_nights": "1", "stop3_city": "Agra", "stop3_nights": "1",
+                "stop4_city": "Udaipur, Rajasthan", "stop4_nights": "2", "stop5_city": "Goa", "stop5_nights": "1"}
+        with mock.patch("trips.views.plan_trip", return_value=default_plan()) as gate:
+            response = self.client.post("/", data)
+        self.assertNotContains(response, 'id="error"')
+        self.assertEqual([stop["city"] for stop in gate.call_args.args[0]["stops"]], ["JAI", "BOM", "Agra", "Udaipur, Rajasthan", "Goa"])
+
+    def test_limits_are_errors_not_crashes(self):
+        six = {**FORM, "stop1_nights": "1", "stop2_nights": "1"}
+        for number in range(3, 7):
+            six.update({f"stop{number}_city": f"City {number}", f"stop{number}_nights": "1"})
+        cases = [
+            (six, "Plan at most five cities."),
+            ({**FORM, "stop1_city": "x" * 81}, "City names must be 80 characters or fewer."),
+            ({**FORM, "origin": "   "}, "Choose where the trip starts."),
+            ({**FORM, "stop3_city": "Agra", "stop3_nights": "4"}, "Choose a trip of 1 to 7 nights."),
+        ]
+        for data, message in cases:
+            with mock.patch("trips.views.plan_trip") as gate:
+                response = self.client.post("/", data)
+            self.assertEqual(response.status_code, 200)
+            self.assertContains(response, message)
+            gate.assert_not_called()
+        self.assertEqual(Trip.objects.count(), 0)
+
+    def test_scripted_cities_come_back_after_an_error(self):
+        data = {**FORM, "stop3_city": "Agra", "stop3_nights": "4"}
+        response = self.client.post("/", data)
+        self.assertContains(response, '<span hidden data-stop="3" data-city="Agra" data-nights="4"></span>', count=1)
+        # Server HTML still has only the eight fields; extra stops are rebuilt by the script.
+        tags = re.findall(r"<(?:input|select|button)\b[^>]*>", response.content.decode())
+        self.assertEqual(len(tags), len(FORM_FIELDS) + 2)
+
+    def test_api_limits(self):
+        def post(stops):
+            body = {"origin": "Delhi", "start_date": "2026-12-10", "travelers": 2, "budget": 80000, "stops": stops}
+            return self.client.post("/api/v1/plan", data=json.dumps(body), content_type="application/json")
+
+        with mock.patch("trips.views.plan_trip") as gate:
+            six = post([{"city": f"City {n}", "nights": 1} for n in range(6)])
+            not_text = post([{"city": 42, "nights": 2}])
+            not_list = post({"city": "Agra"})
+        for response in (six, not_text, not_list):
+            self.assertEqual(response.status_code, 400)
+        self.assertEqual(six.json()["error"], "Plan at most five cities.")
+        gate.assert_not_called()
+
+
+class IndiaCitiesLiveTests(TestCase):
+    """The real gate, built from source, prices any Indian city and labels every estimate."""
+
+    PORT = 18083
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        repo = Path(__file__).resolve().parents[2]
+        binary = repo / "web" / ".gate-bin"
+        subprocess.check_call(["go", "build", "-o", str(binary), "./cmd/gate"], cwd=repo / "gate")
+        env = {**os.environ, "PORT": str(cls.PORT)}
+        env.pop("AMADEUS_CLIENT_ID", None)
+        env.pop("AMADEUS_CLIENT_SECRET", None)
+        cls.proc = subprocess.Popen([str(binary)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        cls.url = f"http://127.0.0.1:{cls.PORT}"
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            try:
+                with urllib.request.urlopen(cls.url + "/health", timeout=0.3) as response:
+                    if response.status == 200:
+                        break
+            except Exception:
+                time.sleep(0.05)
+        else:
+            cls.proc.kill()
+            raise RuntimeError("gate failed to start")
+        cls.gate = override_settings(GATE_URL=cls.url)
+        cls.gate.enable()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.gate.disable()
+        cls.proc.terminate()
+        cls.proc.wait(timeout=5)
+        super().tearDownClass()
+
+    def test_default_form_by_name_is_still_50540(self):
+        from trips.views import DEFAULTS
+
+        response = self.client.post("/", DEFAULTS)
+        self.assertContains(response, "₹50,540")
+        self.assertContains(response, "Station Inn")
+        self.assertEqual(Itinerary.objects.get().plan["total"], 50540)
+        self.assertNotContains(response, "Illustrative cost only")
+        self.assertNotContains(response, 'id="estimate-notice"')
+        self.assertContains(response, "3 booked")
+
+    def test_mixed_trip_labels_every_estimate(self):
+        response = self.client.post("/", {**FORM, "origin": "Delhi", "stop1_city": "Udaipur, Rajasthan", "stop2_city": "Bombay"})
+        self.assertNotContains(response, 'id="error"')
+        plan = Itinerary.objects.get().plan
+        self.assertEqual(plan["route"], "Delhi → Udaipur, Rajasthan → Mumbai → Delhi")
+        self.assertTrue(plan["valid"])
+        for text in ("Illustrative cost only · no airline or route checked · placeholder times",
+                     "Illustrative hotel estimate in Udaipur", "Illustrative rate only · not a real hotel · cannot be booked",
+                     "Bandra Rooms", "no airline, route, timetable or fare was checked", "not a real hotel, price or reservation",
+                     "Illustrative estimate, not a bookable trip", "illustrative, not bookable", "cannot be booked",
+                     '<span class="badge estimated">estimated</span>'):
+            self.assertContains(response, text)
+        self.assertContains(response, 'id="estimate-notice"', count=1)
+        # An estimate has no service number: its key is never shown as one.
+        for leg in plan["legs"]:
+            if leg["source"] == "estimated":
+                self.assertNotContains(response, f"{leg['carrier']} {leg['id']}")
+                self.assertNotIn(leg["id"], Itinerary.objects.get().narrative)
+        self.assertTrue(audit(Itinerary.objects.get().narrative, plan))
+        estimated = [leg for leg in plan["legs"] if leg["source"] == "estimated"]
+        self.assertTrue(estimated)
+        self.assertTrue(all(leg["id"].startswith("EST-") and leg["data_status"] == "estimated" for leg in estimated))
+
+    def test_five_city_trip(self):
+        data = {**FORM, "origin": "Delhi", "stop1_city": "Agra", "stop1_nights": "1", "stop2_city": "Jaipur",
+                "stop2_nights": "1", "stop3_city": "Udaipur, Rajasthan", "stop3_nights": "2", "stop4_city": "Ahmedabad",
+                "stop4_nights": "1", "stop5_city": "Mumbai", "stop5_nights": "2", "budget": "120000"}
+        response = self.client.post("/", data)
+        self.assertNotContains(response, 'id="error"')
+        self.assertEqual(len(Itinerary.objects.get().plan["stays"]), 5)
+        self.assertContains(response, "Illustrative cost only · no bus operator or timetable checked · placeholder times")
+
+    def test_unknown_ambiguous_and_invalid_cities(self):
+        cases = [
+            ({"stop1_city": "Atlantis"}, "unknown city Atlantis"),
+            ({"stop1_city": "Manali"}, "Manali, Himachal Pradesh"),
+            ({"stop1_city": "Kerala"}, "Kerala is a state, not a city"),
+            ({"stop1_city": "Agra", "stop2_city": "Delhi"}, "Leave Delhi out as the last city and the plan is Delhi → Agra, Uttar Pradesh → Delhi"),
+        ]
+        for data, message in cases:
+            response = self.client.post("/", {**FORM, **data})
+            self.assertContains(response, 'id="error"', count=1)
+            self.assertContains(response, message)
+        self.assertEqual(Trip.objects.count(), 0)
+
+    def test_search_and_every_suggestion_resolves(self):
+        import urllib.parse
+
+        from trips.views import SUGGESTED_CITIES
+
+        found = self.client.get("/api/v1/cities", {"q": "bomb"}).json()
+        self.assertEqual(found["results"][0]["label"], "Mumbai, Maharashtra")
+        self.assertIn("GeoNames", found["attribution"])
+        for name in SUGGESTED_CITIES:
+            query = urllib.parse.urlencode({"name": name})
+            with urllib.request.urlopen(f"{self.url}/v1/cities/resolve?{query}", timeout=2) as response:
+                place = json.load(response)["place"]
+            self.assertIn(name, (place["label"], place["name"]), name)
+
+    def test_api_plans_by_name(self):
+        body = {"origin": "Kolkata", "start_date": "2026-12-10", "travelers": 2, "budget": 80000,
+                "stops": [{"city": "Darjeeling", "nights": 2}, {"city": "Gangtok", "nights": 2}]}
+        response = self.client.post("/api/v1/plan", data=json.dumps(body), content_type="application/json")
+        self.assertEqual(response.status_code, 200)
+        plan = response.json()["plan"]
+        self.assertTrue(plan["valid"])
+        self.assertEqual(plan["stays"][1]["name"], "Illustrative hotel estimate in Gangtok")
+
+
+class RoundTripTests(TestCase):
+    """A round trip lists only the places stayed in; the gate adds the ride home."""
+
+    def test_one_city_round_trip_posts_one_stop(self):
+        with mock.patch("trips.views.plan_trip", return_value=default_plan()) as gate:
+            self.client.post("/", {**FORM, "origin": "Delhi", "stop1_city": "Agra", "stop2_city": ""})
+        self.assertEqual(gate.call_args.args[0]["stops"], [{"city": "Agra", "nights": 2}])
+        self.assertEqual(gate.call_args.args[0]["origin"], "Delhi")
+
+
+class EstimateNarrativeTests(TestCase):
+    def test_narrative_names_estimates_without_a_service_number(self):
+        plan = NarrativeTests.plan(None)
+        plan["legs"][0].update({"carrier": "Illustrative bus estimate", "id": "EST-BUS-0600", "source": "estimated",
+                                "quote": "illustrative cost from road distance; placeholder times, not a timetable"})
+        text = narrate(plan)
+        self.assertIn("Illustrative bus estimate, Delhi to Jaipur on 2026-12-10, ₹1,700 (illustrative cost", text)
+        self.assertNotIn("EST-BUS-0600", text)
+        self.assertTrue(audit(text, plan))

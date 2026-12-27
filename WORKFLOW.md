@@ -13,18 +13,29 @@ Portage is two programs.
 
 Django does not calculate the fare, the tax, or whether a connection is possible. It sends the request to the gate and stores the JSON that comes back. The itinerary text is written only after that JSON exists.
 
-Cities in the inventory: Delhi `DEL`, Jaipur `JAI`, Mumbai `BOM`, Goa `GOI`.
+Cities with sample fares and hotels: Delhi `DEL`, Jaipur `JAI`, Mumbai `BOM`, Goa `GOI` (Panaji).
+
+Any other city or town in India with at least 1,000 people can be typed by name, about 7,200 places in all 28 states and 8 union territories. Rides and hotels for those places are estimates (see "Places outside the sample inventory" below). The list is `gate/internal/places/data/places.tsv.gz`, embedded in the gate at build time and never fetched at run time.
 
 ## What happens when you click Plan the trip
 
 1. The browser posts the form to `POST /` in `web/trips/views.py`.
-2. Django checks the form: at least one city, at most two, total nights from 1 to 7, a real date.
+2. Django checks the form: at least one city, at most five, total nights from 1 to 7, a real date, city text of 80 characters or fewer. Without JavaScript the page has fields for two cities; the page script adds `stop3` to `stop5`.
 3. Django posts JSON to `GATE_URL/v1/plan`. The default URL is `http://127.0.0.1:8080/v1/plan`.
 4. The gate checks the request again, builds the trip, and returns one plan.
 5. Django writes the narrative from that plan. With `MODEL_PROVIDER=template`, the text is a fixed template. With `bedrock`, Amazon Nova drafts it, and a price audit rejects the draft if it cites a rupee the plan does not contain.
 6. Django saves a `Trip` and an `Itinerary` (the plan JSON plus the narrative) and renders the page.
 
 `POST /api/v1/plan` does the same work and returns JSON: `trip_id`, `narrative`, `plan`, and `report`.
+
+`GET /api/v1/cities?q=udai` returns up to 10 matching places for the city fields (`code`, `name`, `label`, `state`, `state_kind`, `population`, `airport`, `matched`) and the data attribution. Django passes the search to the gate's `GET /v1/cities`. The gate also answers `GET /v1/cities/resolve?name=` with one place or the reason there is none.
+
+A city can be sent as a code (`DEL`, `IN-1253986`), a name (`Udaipur`), a label (`Udaipur, Rajasthan`) or a common other spelling (`Bombay`, `Madras`, `Panjim`, `Gurgaon`). The gate resolves it before checking the request:
+
+- A three-letter capital code must be one of the four sample codes; `PAR` is unknown, not a village called Par.
+- A label or "name, state" picks the place in that state.
+- A bare name shared by several places resolves only when a sample city has it or one place has at least five times the people of the next. `Aurangabad` is the one in Maharashtra. `Manali` is refused with the choices, such as `Manali, Himachal Pradesh`.
+- A state or union territory name (`Kerala`, `Ladakh`) is refused with a note that it is not a city.
 
 A request body looks like this:
 
@@ -45,9 +56,10 @@ The gate rejects a request when any of these is true:
 
 - travelers are outside 1 to 4
 - the budget is not greater than zero
-- there is not one or two stops
-- a city code is unknown
-- two stops in a row are the same city
+- there are not one to five stops
+- a city is unknown, shared by several places, or a state rather than a city
+- two stops in a row are the same city (the first stop counts the origin as the one before it)
+- the last stop is the origin. Every trip already ends with the ride back to the origin, so a last stop there would price a ride from a city to itself. A round trip lists only the places stayed in: Delhi → Agra → Delhi is one stop, Agra. Passing back through the origin mid-trip (Delhi → Agra → Delhi → Jaipur → Delhi) is allowed. The original planner never booked a trip ending in its origin either; it stopped with "no hotel in Delhi" or an unbooked Mumbai → Mumbai hop
 - a stay is outside 1 to 4 nights
 - the stays add up to more than 7 nights
 
@@ -61,6 +73,8 @@ For each hop, including the ride home, `travel` in `route.go` does this:
 2. If none is bookable, try one same-day connection through another inventory city. Delhi to Goa has no direct ride, so the sample plan uses Delhi to Mumbai (`6E102`) and then Mumbai to Goa (`6E330`).
 3. If that also fails, the trip is not booked. The reply explains the missing hop. Sample fares do not change by date. A nearby date is searched only when Amadeus is enabled.
 
+Between two sample cities nothing changes: only the sample inventory (and Amadeus, when enabled) is used, and connections go only through the other sample cities. When either end is another place, the hop uses estimated rides, and a connection may also go through the six cities of a million people or more with an airport that lie closest to the route.
+
 A ride is skipped, and listed under "Not booked", when:
 
 - its price is 0 (a missing price is never treated as free)
@@ -69,7 +83,25 @@ A ride is skipped, and listed under "Not booked", when:
 
 Among the rides that remain, the gate picks the cheapest one whose departure is far enough after the previous arrival.
 
-Then it picks the cheapest hotel in that city. Rooms are one per two travelers, rounded up: 1 or 2 travelers use 1 room, 3 or 4 use 2. The nightly rate is per room.
+Then it picks the cheapest hotel in that city. Rooms are one per two travelers, rounded up: 1 or 2 travelers use 1 room, 3 or 4 use 2. The nightly rate is per room. A city with no sample hotel gets an estimated rate instead.
+
+## Places outside the sample inventory
+
+These rules are in `gate/internal/plan/estimate.go` and are returned on every plan as `rules.estimates`. Every result is source `estimated`, provider `Portage estimate model`, with no expiry. Estimates are the same on every date.
+
+An estimate is an illustrative cost, not a service. Portage has not checked that any airline, bus operator, route, timetable or hotel exists: an airport near both places does not mean any airline flies between them, directly or with a change, and every departure time is a placeholder. The plan, the page and the narrative say so for every estimated ride and hotel, and a plan with any estimate shows the notice "Illustrative estimate, not a bookable trip".
+
+| What | Rule |
+| --- | --- |
+| Distance | Great-circle km between the two places. Road km = × 1.3, rail km = × 1.25. |
+| Bus | Up to 650 road km, not to or from island territories. Road km × ₹1.60 per person, at least ₹200. Leaves 06:00, 09:00 or 13:00; takes road km ÷ 45 km/h + 30 minutes, rounded up to 5 minutes; must arrive by 23:00. |
+| Flight | Both places within 80 km of an airport with scheduled flights (OurAirports), different airports, at least 250 km apart. ₹2,200 + ₹4.20 per km per person. Leaves 07:00, 11:00, 15:00 or 18:00; takes 60 minutes + km ÷ 700 km/h, rounded up to 5 minutes. |
+| Train | Rail km × ₹1.20 per person, at least ₹150. Shown as an IRCTC check, source `manual`, never added. |
+| Hotel | Per room per night: ₹4,000 for 4 million people or more, ₹3,000 for 1 million, ₹2,200 for 300,000, otherwise ₹1,600. Named "Illustrative hotel estimate in …". A comfort tier at 1.75× is listed under "Not booked". |
+
+Fares are rounded to ₹10. Estimated rides have the carriers "Illustrative bus estimate" and "Illustrative flight estimate" and stations such as `BUS-DEL` and `AIR-UDR`. Their `id` (`EST-BUS-0600`, `EST-FLT-1100`) is only a key and is never shown as a service number: the page, line labels, steps and narrative leave it out, and the other placeholder times are listed as "Illustrative flight estimate at placeholder time 11:00". Hotel tax, meals, local transport and contingency follow the same rules as sample trips.
+
+Example: Delhi, Udaipur 2 nights, Mumbai 2 nights, 2 travelers, leaving 2026-12-10. Delhi to Udaipur is an estimated flight at ₹4,600 per person, Udaipur has an estimated hotel at ₹2,200 a night, and Mumbai keeps Bandra Rooms and the sample flight `6E880` home.
 
 ## How the money is added
 
@@ -102,6 +134,8 @@ If the exact trip is valid but over budget, the gate builds cheaper shapes:
 
 - fewer nights in the same cities, down to 1 night each
 - each city alone, down to 1 night
+
+For 3 to 5 cities, trying every mix of nights would be up to 4^5 plans for each choice of cities, so the search is bounded: the full trip with one stay shortened at a time, then every order-preserving choice of the cities you asked for (at most 31), with their requested nights and with 1 night each. A choice that breaks the request rules, such as the same city twice in a row, is skipped.
 
 The exact request is skipped in that search. Each shape is priced with the same rules.
 
@@ -148,7 +182,7 @@ Every priced ride, hotel, and line stores currency (`INR`), provider, retrieval 
 | --- | --- | --- | --- |
 | `sample` | `sample` | Development inventory. Not a confirmed ticket or reservation. | 24 hours |
 | `live` | `live_test` | An Amadeus test search on this request. Not commercial availability and not a guaranteed fare. | 15 minutes |
-| `estimated` | `estimated` | Meals and local transport, from the fixed rules above. | none |
+| `estimated` | `estimated` | Meals and local transport, from the fixed rules above (provider `Portage cost rules`). Rides and hotels for places outside the sample inventory (provider `Portage estimate model`). Never a real service, fare or room. | none |
 | `calculated` | `calculated` | Hotel tax and the contingency. | none |
 | `manual` | `manual` | An IRCTC estimate. Shown and not booked. | none |
 
@@ -202,6 +236,8 @@ Things worth clicking:
 - Default form: ₹50,540, `RB101`, Station Inn, Bandra Rooms, and the sample-fare notice.
 - Budget `40000`: Mumbai for 1 night at ₹35,891, with Jaipur for 2 nights listed as a cheaper cut.
 - First city Goa, no second city, budget `80000`: Delhi–Mumbai–Goa the same day on `6E102` and `6E330`.
+- First city `Udaipur, Rajasthan`, second city `Bombay`: estimated flight and hotel for Udaipur, each marked estimated, and the sample Mumbai pieces.
+- Add another city (with JavaScript) up to five, or type `Manali` to see the choice between places of that name.
 
 ## Where the code lives
 
@@ -214,7 +250,7 @@ Things worth clicking:
 | `web/trips/templates/trips/home.html` | The page |
 | `web/trips/models.py` | `Trip` and `Itinerary` |
 | `gate/cmd/gate/main.go` | Process entry, port 8080 |
-| `gate/internal/server/server.go` | `/health` and `/v1/plan` |
+| `gate/internal/server/server.go` | `/health`, `/v1/plan`, `/v1/cities`, `/v1/cities/resolve` |
 | `gate/internal/plan/plan.go` | One exact trip and the money lines |
 | `gate/internal/plan/route.go` | Direct rides and same-day connections |
 | `gate/internal/plan/replan.go` | Over-budget search and ranking |
@@ -222,6 +258,9 @@ Things worth clicking:
 | `gate/internal/plan/provenance.go` | Quote text, currency, status, expiry |
 | `gate/internal/plan/freshness.go` | Expired quotes and revalidation |
 | `gate/internal/catalog/inventory.json` | Sample flights, buses, hotels, train estimates |
+| `gate/internal/plan/estimate.go` | Estimate rules for places outside the sample inventory |
+| `gate/internal/places/` | Indian cities and towns: lookup, search, names, distance. Data and its licence notice (`NOTICE`) |
+| `gate/tools/placesgen/` | Rebuilds the place data from GeoNames and OurAirports files downloaded by hand |
 | `gate/internal/provider/amadeus.go` | Optional Amadeus test client |
 | `docker-compose.yml` | Postgres, gate, and web |
 | `k8s/portage.yaml` | Cluster manifest. It has not been applied. |
@@ -230,4 +269,8 @@ Local Django uses SQLite. Docker Compose uses PostgreSQL.
 
 ## What this project is not
 
-It does not book tickets. It does not read MakeMyTrip, Agoda, Ixigo, IRCTC, or RedBus. Sample inventory and an Amadeus test search are not live fares you can buy. The Kubernetes file is a deploy description, not a running cluster.
+It does not book tickets. It does not read MakeMyTrip, Agoda, Ixigo, IRCTC, or RedBus. Sample inventory, estimates and an Amadeus test search are not live fares you can buy. An estimated bus or flight is not a claim that such a service runs.
+
+## Place data and attribution
+
+City and town names, alternative names, coordinates, population and state names: © GeoNames (geonames.org), `cities1000`, `admin1CodesASCII` and `admin2Codes`, licensed under Creative Commons Attribution 4.0 (https://creativecommons.org/licenses/by/4.0/). Airport locations: OurAirports (ourairports.com/data), public domain. Both were downloaded on 2026-12-27; `gate/internal/places/NOTICE` lists the changes Portage made and the source checksums. The page footer carries the same credit. To refresh the data, download the four files again and run `go run ./tools/placesgen -in <dir> -downloaded <date>` from `gate/`; the gate tests check that the four sample codes, all 36 states and union territories, and unique labels are still there. The Kubernetes file is a deploy description, not a running cluster.

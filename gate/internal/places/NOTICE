@@ -1,0 +1,32 @@
+Place data in data/places.tsv.gz
+
+City and town names, alternative names, coordinates, population and the
+names of India's states and union territories come from GeoNames
+(https://www.geonames.org/), files cities1000.txt, admin1CodesASCII.txt and
+admin2Codes.txt, downloaded 2026-12-27.
+GeoNames data is licensed under the Creative Commons Attribution 4.0 License
+(https://creativecommons.org/licenses/by/4.0/). It is provided "as is"
+without warranty or any representation of accuracy, timeliness or
+completeness.
+
+Changes made by Portage: kept places in India only, dropped neighbourhoods
+and historical, abandoned or destroyed places (feature codes PPLX, PPLH,
+PPLQ, PPLW), kept Latin-script alternative names only (at most 16 per
+place), added a few common spellings, used "Panaji", "Darjeeling",
+"Kanyakumari" and "Andaman and Nicobar Islands" as display names, gave the
+four sample cities their short codes (DEL, JAI, BOM, GOI), and added
+district names where a name repeats within a state.
+
+Airport locations come from OurAirports (https://ourairports.com/data/),
+airports.csv, downloaded 2026-12-27. OurAirports data is released to the
+public domain and comes with no guarantee of accuracy or fitness for use.
+Only Indian airports with scheduled service and an IATA code are used, to
+note the nearest one within 80 km of each place.
+
+Source file checksums (SHA-256):
+  cities1000.zip        d8b7b14a76152168ab356fbdc50b6a75df51deada67bb9093dfb1c4e4287f612
+  admin1CodesASCII.txt  f8f097f17c62ce2d751a235be3cae5ca5d099c5794d8eab3afb0385f08f05813
+  admin2Codes.txt       0540a6919d03dab1578f5ae0678a6187667076eb7d9d1044b8ca45e074db1810
+  airports.csv          ee6189b7f993f706271d5b12b9b8fd867c5676bb1d9d33b992a04985a71e909a
+
+Regenerate with gate/tools/placesgen (see its header).

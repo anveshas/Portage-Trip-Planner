@@ -415,6 +415,15 @@
       .card-body { padding: 12px 16px 16px; }
       .stay-grid { grid-template-columns: 1fr 1fr; }
     }
+    .hint { margin: 8px 0 0; color: var(--subtle); font-size: 12px; line-height: 1.45; }
+    .stop-row .stop-remove { grid-column: 1 / -1; justify-self: end; margin-top: -4px; }
+    .link-btn { padding: 2px 0; border: 0; background: none; color: var(--accent); font: 500 13px/1.4 var(--sans); cursor: pointer; }
+    .link-btn:hover { text-decoration: underline; }
+    .link-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accent-ring); border-radius: 4px; }
+    .add-stop { margin-top: 10px; }
+    .est-note { color: var(--info); font-size: 12px; font-weight: 600; }
+    .site-foot { margin-top: 28px; padding: 20px 0 32px; border-top: 1px solid var(--border); color: var(--subtle); font-size: 12px; line-height: 1.6; }
+    .site-foot a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
   </style>
 </head>
 <body>
@@ -434,7 +443,7 @@
     <div class="page-head reveal">
       <p class="eyebrow">India trip planner</p>
       <h1>Plan a multi-city trip that fits your budget</h1>
-      <p class="lede">Fares, hotel tax, meals, local travel, and an 8% contingency are added in code. Each price is marked live, sample, estimated, or calculated. Trains stay an IRCTC check until there is an authorized feed.</p>
+      <p class="lede">Fares, hotel tax, meals, local travel, and an 8% contingency are added in code. Each price is marked live, sample, estimated, or calculated. Any Indian city or town works; outside the sample cities, rides and hotels are estimates from distance and city size, never real services or bookable fares. Trains stay an IRCTC check until there is an authorized feed.</p>
     </div>
   </div>
 
@@ -443,18 +452,14 @@
       <form method="post" id="plan-form">
         {% csrf_token %}
         <h2>Trip details</h2>
-        <p class="card-sub">Up to two cities, seven nights in total.</p>
+        <p class="card-sub">Up to five cities, seven nights in total.</p>
 
         <fieldset>
           <legend>Departure</legend>
           <div class="fields">
             <label>
               <span class="label">From</span>
-              <select name="origin">
-                {% for code, label in cities %}
-                  <option value="{{ code }}" {% if code == form.origin %}selected{% endif %}>{{ label }}</option>
-                {% endfor %}
-              </select>
+              <input type="text" name="origin" list="city-options" value="{{ form.origin }}" maxlength="80" autocomplete="off" spellcheck="false" placeholder="City or town" required>
             </label>
             <label>
               <span class="label">Leave on</span>
@@ -468,11 +473,7 @@
           <div class="stop-row">
             <label>
               <span class="label">First city</span>
-              <select name="stop1_city">
-                {% for code, label in cities %}
-                  <option value="{{ code }}" {% if code == form.stop1_city %}selected{% endif %}>{{ label }}</option>
-                {% endfor %}
-              </select>
+              <input type="text" name="stop1_city" list="city-options" value="{{ form.stop1_city }}" maxlength="80" autocomplete="off" spellcheck="false" placeholder="City or town" required>
             </label>
             <label>
               <span class="label">Nights</span>
@@ -482,18 +483,18 @@
           <div class="stop-row">
             <label>
               <span class="label">Second city</span>
-              <select name="stop2_city" id="stop2-city">
-                <option value="" {% if not form.stop2_city %}selected{% endif %}>No second city</option>
-                {% for code, label in cities %}
-                  <option value="{{ code }}" {% if code == form.stop2_city %}selected{% endif %}>{{ label }}</option>
-                {% endfor %}
-              </select>
+              <input type="text" name="stop2_city" id="stop2-city" list="city-options" value="{{ form.stop2_city }}" maxlength="80" autocomplete="off" spellcheck="false" placeholder="Optional">
             </label>
             <label>
               <span class="label">Nights</span>
               <input type="number" name="stop2_nights" id="stop2-nights" min="1" max="4" value="{{ form.stop2_nights }}" required>
             </label>
           </div>
+          <div id="extra-stops" data-max="5">{% for stop in extra_stops %}<span hidden data-stop="{{ stop.number }}" data-city="{{ stop.city }}" data-nights="{{ stop.nights }}"></span>{% endfor %}</div>
+          <datalist id="city-options">
+            {% for name in suggested_cities %}<option value="{{ name }}"></option>{% endfor %}
+          </datalist>
+          <p class="hint" id="city-hint">Type any city or town in India with 1,000 people or more. Old names and other spellings work too (Bombay, Madras, Panjim). If a name is shared, add the state: Udaipur, Rajasthan. Leave the second city empty for a one-city trip.</p>
         </fieldset>
 
         <fieldset>
@@ -611,6 +612,15 @@
           </div>
         {% endif %}
 
+        {% with est_legs=plan.legs|count_source:"estimated" est_stays=plan.stays|count_source:"estimated" %}
+        {% if est_legs or est_stays %}
+          <div class="callout info reveal" style="--i:3" id="estimate-notice">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
+            <div><strong>Illustrative estimate, not a bookable trip</strong><p>{{ est_legs }} ride{{ est_legs|pluralize }} and {{ est_stays }} hotel{{ est_stays|pluralize }} in this plan are estimates worked out from distance and city size. Portage has not checked that these flights, buses, routes or hotels exist, and the departure times are placeholders, not timetables. They show roughly what such a trip could cost.</p></div>
+          </div>
+        {% endif %}
+        {% endwith %}
+
         {% if plan.fare_notice %}
           <div class="callout info reveal" style="--i:3" id="fare-notice">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
@@ -667,7 +677,9 @@
           <section class="card reveal" style="--i:6">
             <div class="card-head">
               <h2 class="card-title">Rides</h2>
-              <span class="card-sub">{{ plan.legs|length }} booked</span>
+              {% with estimated=plan.legs|count_source:"estimated" %}
+              {% if estimated %}<span class="card-sub">{{ plan.legs|length }} in the plan · {{ estimated }} illustrative, not bookable</span>{% else %}<span class="card-sub">{{ plan.legs|length }} booked</span>{% endif %}
+              {% endwith %}
             </div>
             <div class="card-body">
               {% if plan.legs %}
@@ -684,8 +696,9 @@
                       <div>
                         <h3>{{ leg.from_name }} to {{ leg.to_name }}</h3>
                         <div class="ride-meta">
-                          <span>{{ leg.carrier }} {{ leg.id }}</span>
-                          <span class="ride-times">{{ leg.date }} · {{ leg.depart|slice:"11:16" }} → {{ leg.arrive|slice:"11:16" }}</span>
+                          {% if leg.source == "estimated" %}<span title="Estimate key {{ leg.id }}">{{ leg.carrier }}</span>{% else %}<span>{{ leg.carrier }} {{ leg.id }}</span>{% endif %}
+                          <span class="ride-times">{{ leg.date }} · {{ leg.depart|slice:"11:16" }} → {{ leg.arrive|slice:"11:16" }}</span>{% if leg.source == "estimated" %}
+                          <span class="est-note">{% if leg.mode == "flight" %}Illustrative cost only · no airline or route checked · placeholder times{% else %}Illustrative cost only · no bus operator or timetable checked · placeholder times{% endif %}</span>{% endif %}
                           <span class="badge {{ leg.source }}">{{ leg.source }}</span>
                         </div>
                         <p class="ride-price"><b>₹{{ leg.total|inr }}</b> for the group · ₹{{ leg.per_person|inr }} per person · {{ leg.mode }}</p>
@@ -719,6 +732,7 @@
                         </div>
                         <span class="badge {{ stay.source }}">{{ stay.source }}</span>
                       </div>
+                      {% if stay.source == "estimated" %}<p class="est-note">Illustrative rate only · not a real hotel · cannot be booked</p>{% endif %}
                       <div class="stay-grid">
                         <div><span>Nightly</span><b>₹{{ stay.nightly|inr }}</b></div>
                         <div><span>Rooms</span><b>₹{{ stay.room_total|inr }}</b></div>
@@ -814,7 +828,7 @@
             <h2>Your plan will appear here</h2>
             <p>Choose where you're going and how much you can spend. Portage prices every ride, room, and meal, then checks the connections.</p>
             <ol class="steps">
-              <li><b>Step 1</b>Pick one or two cities</li>
+              <li><b>Step 1</b>Pick one to five cities</li>
               <li><b>Step 2</b>Set the group budget</li>
               <li><b>Step 3</b>Review the costed plan</li>
             </ol>
@@ -824,9 +838,15 @@
     </section>
   </main>
 
+  <footer class="container site-foot" id="attribution">
+    <p>City and town names, locations and populations: © <a href="https://www.geonames.org/">GeoNames</a>, licensed under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>; Portage keeps places in India only and adds a few common spellings. Airport locations: <a href="https://ourairports.com/data/">OurAirports</a>, public domain. GeoNames data is provided as is, without warranty. Neither source checks Portage's prices.</p>
+    <p>Rides, departure times and hotels marked estimated are illustrative costs that Portage works out from distance and city size. Portage has not checked that any such flight, bus, route or hotel exists; an airport nearby does not mean an airline flies the route. They are not real services, timetables, fares or hotel rooms and cannot be booked.</p>
+  </footer>
+
   <script>
     // Progressive enhancement only: without JavaScript the form posts exactly as before
-    // and the server (Django view + gate) remains the source of truth for validation.
+    // (one or two cities, typed by name) and the server (Django view + gate) remains the
+    // source of truth for validation. Fields for cities 3 to 5 are created here, in the DOM.
     (function () {
       var form = document.getElementById("plan-form");
       var button = document.getElementById("plan-button");
@@ -835,24 +855,171 @@
       var nights1 = form.elements.stop1_nights;
       var city2 = document.getElementById("stop2-city");
       var nights2 = document.getElementById("stop2-nights");
+      var extraBox = document.getElementById("extra-stops");
+      var options = document.getElementById("city-options");
+      var MAX_STOPS = parseInt(extraBox.getAttribute("data-max"), 10) || 5;
+      var suggested = Array.prototype.map.call(options.options, function (option) { return option.value; });
+      var extras = [];
+      var addButton = null;
       var resetTimer = null;
+      var searchTimer = null;
+      var lastQuery = "";
 
       // Same messages the server returns (gate checkRequest, views._payload).
       var SAME_CITY = "Each city has to be different from the one before it.";
       var TOO_LONG = "Choose a trip of 1 to 7 nights.";
+      function endsHome(name) {
+        return "The last city can't also be the starting city, " + name + ": every trip already ends with the ride back there. Leave " + name + " out as the last city.";
+      }
+      var FILL_SECOND = "Fill in the second city before adding more.";
+
+      function key(field) { return (field.value || "").trim().toLowerCase().replace(/\s+/g, " "); }
+
+      function stops() {
+        var list = [{ city: city1, nights: nights1 }];
+        if (city2.value.trim() || extras.length) list.push({ city: city2, nights: nights2 });
+        return list.concat(extras);
+      }
 
       function validate() {
         // A disabled field is not submitted, and the view ignores stop2_nights when
         // no second city is chosen, so disabling it is safe.
-        nights2.disabled = !city2.value;
-        city1.setCustomValidity(city1.value === origin.value ? SAME_CITY : "");
-        city2.setCustomValidity(city2.value && city2.value === city1.value ? SAME_CITY : "");
-        nights1.setCustomValidity("");
-        nights2.setCustomValidity("");
-        var total = (parseInt(nights1.value, 10) || 0) + (city2.value ? (parseInt(nights2.value, 10) || 0) : 0);
-        var target = city2.value ? nights2 : nights1;
+        nights2.disabled = !city2.value.trim();
+        var list = stops();
+        var previous = origin;
+        var total = 0;
+        list.forEach(function (stop) {
+          stop.nights.setCustomValidity("");
+          var message = "";
+          if (stop.city === city2 && !city2.value.trim() && extras.length) message = FILL_SECOND;
+          else if (key(stop.city) && key(stop.city) === key(previous)) message = SAME_CITY;
+          stop.city.setCustomValidity(message);
+          total += parseInt(stop.nights.value, 10) || 0;
+          previous = stop.city;
+        });
+        var last = list[list.length - 1];
+        if (list.length > 1 && key(last.city) && key(last.city) === key(origin) && !last.city.validationMessage) {
+          last.city.setCustomValidity(endsHome(origin.value.trim()));
+        }
+        var target = last.nights;
         if (total > 7 && target.validity.valid) target.setCustomValidity(TOO_LONG);
+        if (addButton) addButton.hidden = 2 + extras.length >= MAX_STOPS;
       }
+
+      function fill(names) {
+        while (options.firstChild) options.removeChild(options.firstChild);
+        names.forEach(function (name) {
+          var option = document.createElement("option");
+          option.value = name;
+          options.appendChild(option);
+        });
+      }
+
+      function search(field) {
+        var query = field.value.trim();
+        if (query.length < 2) { fill(suggested); lastQuery = ""; return; }
+        if (query === lastQuery) return;
+        lastQuery = query;
+        fetch("/api/v1/cities?q=" + encodeURIComponent(query), { headers: { Accept: "application/json" } })
+          .then(function (response) { return response.ok ? response.json() : { results: [] }; })
+          .then(function (body) {
+            if (query !== lastQuery) return;
+            var names = (body.results || []).map(function (place) { return place.label; });
+            if (names.length) fill(names);
+          })
+          .catch(function () { /* suggestions are optional; the server still resolves names */ });
+      }
+
+      function watch(field) {
+        field.addEventListener("input", validate);
+        field.addEventListener("change", validate);
+        if (field.getAttribute("list") === "city-options") {
+          field.addEventListener("input", function () {
+            clearTimeout(searchTimer);
+            searchTimer = setTimeout(function () { search(field); }, 180);
+          });
+          field.addEventListener("focus", function () { lastQuery = ""; search(field); });
+        }
+      }
+
+      function renumber() {
+        extras.forEach(function (stop, index) {
+          var number = index + 3;
+          stop.city.name = "stop" + number + "_city";
+          stop.nights.name = "stop" + number + "_nights";
+          stop.label.textContent = "City " + number;
+        });
+      }
+
+      function addStop(city, nights) {
+        if (2 + extras.length >= MAX_STOPS) return;
+        var row = document.createElement("div");
+        row.className = "stop-row";
+        var cityLabel = document.createElement("label");
+        var cityText = document.createElement("span");
+        cityText.className = "label";
+        var cityField = document.createElement("input");
+        cityField.type = "text";
+        cityField.setAttribute("list", "city-options");
+        cityField.maxLength = 80;
+        cityField.autocomplete = "off";
+        cityField.spellcheck = false;
+        cityField.placeholder = "City or town";
+        cityField.required = true;
+        cityField.value = city || "";
+        cityLabel.appendChild(cityText);
+        cityLabel.appendChild(cityField);
+        var nightsLabel = document.createElement("label");
+        var nightsText = document.createElement("span");
+        nightsText.className = "label";
+        nightsText.textContent = "Nights";
+        var nightsField = document.createElement("input");
+        nightsField.type = "number";
+        nightsField.min = "1";
+        nightsField.max = "4";
+        nightsField.required = true;
+        nightsField.value = nights || "1";
+        nightsLabel.appendChild(nightsText);
+        nightsLabel.appendChild(nightsField);
+        var remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "link-btn stop-remove";
+        remove.textContent = "Remove this city";
+        row.appendChild(cityLabel);
+        row.appendChild(nightsLabel);
+        row.appendChild(remove);
+        extraBox.appendChild(row);
+        var stop = { city: cityField, nights: nightsField, label: cityText, row: row };
+        extras.push(stop);
+        remove.addEventListener("click", function () {
+          extras.splice(extras.indexOf(stop), 1);
+          extraBox.removeChild(row);
+          renumber();
+          validate();
+          (addButton || city2).focus();
+        });
+        watch(cityField);
+        watch(nightsField);
+        renumber();
+        validate();
+        return cityField;
+      }
+
+      // Restore cities 3 to 5 after the server shows an error, then offer to add more.
+      var restored = Array.prototype.slice.call(extraBox.querySelectorAll("[data-stop]"));
+      restored.forEach(function (marker) {
+        extraBox.removeChild(marker);
+        addStop(marker.getAttribute("data-city"), marker.getAttribute("data-nights"));
+      });
+      addButton = document.createElement("button");
+      addButton.type = "button";
+      addButton.className = "link-btn add-stop";
+      addButton.textContent = "+ Add another city (up to " + MAX_STOPS + ")";
+      addButton.addEventListener("click", function () {
+        var field = addStop("", "1");
+        if (field) field.focus();
+      });
+      extraBox.parentNode.insertBefore(addButton, extraBox.nextSibling);
 
       function idle() {
         clearTimeout(resetTimer);
@@ -860,10 +1027,7 @@
         button.removeAttribute("aria-busy");
       }
 
-      [origin, city1, nights1, city2, nights2].forEach(function (field) {
-        field.addEventListener("input", validate);
-        field.addEventListener("change", validate);
-      });
+      [origin, city1, nights1, city2, nights2].forEach(watch);
 
       // "submit" only fires once constraint validation has passed.
       form.addEventListener("submit", function () {
