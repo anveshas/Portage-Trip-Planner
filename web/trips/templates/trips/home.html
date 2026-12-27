@@ -1,289 +1,882 @@
-<!DOCTYPE html>
+{% load portage %}<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>Portage</title>
   <style>
     :root {
-      --paper: #f2efe8;
-      --sheet: #faf8f4;
-      --ink: #221e1a;
-      --muted: #6d665e;
-      --line: #ddd4c6;
-      --accent: #8f3d24;
-      --good: #1d5c3b;
-      --bad: #8a2b2b;
+      --bg: #f6f7f9;
+      --surface: #ffffff;
+      --surface-2: #f9fafb;
+      --border: #e5e7eb;
+      --border-strong: #d1d5db;
+      --text: #0f172a;
+      --text-2: #334155;
+      --muted: #64748b;
+      --subtle: #6b7280;
+      --accent: #4f46e5;
+      --accent-hover: #4338ca;
+      --accent-soft: #eef2ff;
+      --accent-ring: rgba(79, 70, 229, 0.22);
+      --good: #047857;
+      --good-soft: #ecfdf5;
+      --warn: #b45309;
+      --warn-soft: #fffbeb;
+      --bad: #b91c1c;
+      --bad-soft: #fef2f2;
+      --info: #0369a1;
+      --info-soft: #f0f9ff;
+      --radius: 14px;
+      --radius-sm: 8px;
+      --shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.06);
+      --shadow-lg: 0 10px 30px -12px rgba(15, 23, 42, 0.18);
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+      --sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
     }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b0f17;
+        --surface: #111827;
+        --surface-2: #0f1522;
+        --border: #1f2937;
+        --border-strong: #374151;
+        --text: #f1f5f9;
+        --text-2: #cbd5e1;
+        --muted: #94a3b8;
+        --subtle: #8491a6;
+        --accent: #818cf8;
+        --accent-hover: #a5b4fc;
+        --accent-soft: rgba(129, 140, 248, 0.12);
+        --accent-ring: rgba(129, 140, 248, 0.3);
+        --good: #34d399;
+        --good-soft: rgba(52, 211, 153, 0.1);
+        --warn: #fbbf24;
+        --warn-soft: rgba(251, 191, 36, 0.1);
+        --bad: #f87171;
+        --bad-soft: rgba(248, 113, 113, 0.1);
+        --info: #38bdf8;
+        --info-soft: rgba(56, 189, 248, 0.1);
+        --shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+        --shadow-lg: 0 10px 30px -12px rgba(0, 0, 0, 0.6);
+      }
+    }
+
     * { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; }
     body {
       margin: 0;
-      background: var(--paper);
-      color: var(--ink);
-      font: 16px/1.5 "Iowan Old Style", Palatino, Georgia, serif;
+      background: var(--bg);
+      color: var(--text);
+      font: 15px/1.6 var(--sans);
+      font-feature-settings: "cv11", "ss01";
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
     }
-    main { max-width: 44rem; margin: 0 auto; padding: 2.2rem 1.25rem 4rem; }
-    header { margin-bottom: 1.4rem; }
-    .mark {
-      margin: 0 0 0.35rem;
-      color: var(--accent);
-      font: 600 0.72rem/1 ui-sans-serif, system-ui, sans-serif;
-      letter-spacing: 0.16em;
-      text-transform: uppercase;
+    h1, h2, h3, p { margin: 0; }
+    ul, ol { margin: 0; padding: 0; list-style: none; }
+    .num { font-variant-numeric: tabular-nums; }
+
+    /* ---------- Top bar ---------- */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      background: var(--bg);
+      backdrop-filter: saturate(180%) blur(12px);
+      -webkit-backdrop-filter: saturate(180%) blur(12px);
+      border-bottom: 1px solid var(--border);
     }
-    h1 { margin: 0; font-size: 2.35rem; font-weight: 500; letter-spacing: -0.03em; }
-    h2 {
-      margin: 0 0 0.55rem;
-      font: 600 0.72rem/1 ui-sans-serif, system-ui, sans-serif;
-      letter-spacing: 0.12em;
-      text-transform: uppercase;
-      color: var(--muted);
+    .container { max-width: 1200px; margin: 0 auto; padding: 0 24px; }
+    .topbar-inner { display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 60px; }
+    .brand { display: flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; font-weight: 650; font-size: 16px; letter-spacing: -0.01em; }
+    .logo {
+      display: grid;
+      place-items: center;
+      width: 30px;
+      height: 30px;
+      border-radius: 9px;
+      background: linear-gradient(135deg, var(--accent), #7c3aed);
+      color: #fff;
+      box-shadow: 0 4px 12px -4px var(--accent);
     }
-    .lede { margin: 0.55rem 0 0; max-width: 38rem; color: var(--muted); }
-    form, .sheet {
-      background: var(--sheet);
-      border: 1px solid var(--line);
-      margin-top: 1.1rem;
+    .topbar-note { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
+
+    /* ---------- Page ---------- */
+    .page-head { padding: 36px 0 24px; }
+    .eyebrow { color: var(--accent); font-size: 12px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
+    .page-head h1 { margin-top: 6px; font-size: clamp(26px, 3.2vw, 34px); line-height: 1.15; font-weight: 700; letter-spacing: -0.025em; }
+    .page-head .lede { margin-top: 10px; max-width: 46rem; color: var(--muted); font-size: 15px; }
+
+    .layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; padding-bottom: 64px; }
+    @media (min-width: 1024px) {
+      .layout { grid-template-columns: 360px minmax(0, 1fr); align-items: start; }
+      .planner { position: sticky; top: 84px; }
     }
-    form { padding: 1rem 1rem 0.9rem; }
-    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem 1rem; }
-    label {
-      display: block;
-      margin: 0;
-      font: 600 0.72rem/1.2 ui-sans-serif, system-ui, sans-serif;
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
-      color: var(--muted);
+
+    /* ---------- Cards ---------- */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
     }
+    .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 20px 0; }
+    .card-title { font-size: 14px; font-weight: 600; letter-spacing: -0.005em; color: var(--text); }
+    .card-sub { color: var(--muted); font-size: 13px; }
+    .card-body { padding: 14px 20px 20px; }
+    .stack { display: grid; gap: 16px; }
+    .two-col { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
+    @media (min-width: 760px) { .two-col { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+    /* ---------- Form ---------- */
+    .planner form { padding: 20px; }
+    .planner h2 { font-size: 16px; font-weight: 650; letter-spacing: -0.01em; }
+    .planner .card-sub { margin-top: 2px; }
+    fieldset { margin: 18px 0 0; padding: 0; border: 0; }
+    legend { padding: 0; margin-bottom: 10px; color: var(--subtle); font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
+    .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .fields .wide { grid-column: 1 / -1; }
+    .stop-row { display: grid; grid-template-columns: minmax(0, 1fr) 96px; gap: 12px; }
+    .stop-row + .stop-row { margin-top: 12px; }
+    label { display: block; }
+    .label { display: block; margin-bottom: 6px; color: var(--text-2); font-size: 13px; font-weight: 500; }
+    .control { position: relative; display: block; }
     input, select {
       display: block;
       width: 100%;
-      margin-top: 0.3rem;
-      padding: 0.45rem 0.5rem;
-      border: 1px solid var(--line);
-      border-radius: 2px;
-      background: #fff;
-      color: var(--ink);
-      font: 15px/1.3 ui-sans-serif, system-ui, sans-serif;
+      height: 40px;
+      padding: 0 12px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      color: var(--text);
+      font: 14px/1 var(--sans);
+      font-variant-numeric: tabular-nums;
+      transition: border-color 0.15s var(--ease), box-shadow 0.15s var(--ease), background-color 0.15s;
+      -webkit-appearance: none;
+      appearance: none;
     }
-    button {
-      margin-top: 0.9rem;
-      padding: 0.55rem 0.95rem;
-      border: 0;
-      background: var(--accent);
-      color: #fffaf6;
-      font: 600 0.85rem/1 ui-sans-serif, system-ui, sans-serif;
-      letter-spacing: 0.03em;
+    select {
+      padding-right: 34px;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 10px center;
       cursor: pointer;
     }
-    button:hover { background: #732f1b; }
-    .error { color: var(--bad); }
-    .summary { padding: 1.1rem 1.15rem 0.4rem; border-bottom: 1px solid var(--line); }
-    .route { margin: 0; font-size: 1.35rem; letter-spacing: -0.02em; }
-    .money {
-      margin: 0.35rem 0 0.15rem;
-      font: 500 1.7rem/1.2 ui-sans-serif, system-ui, sans-serif;
-      font-variant-numeric: tabular-nums;
+    input[type="date"] { padding-right: 8px; }
+    input:hover, select:hover { border-color: var(--subtle); }
+    input:focus, select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-ring); }
+    input:disabled { opacity: 0.45; cursor: not-allowed; }
+    .prefix { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--muted); font-size: 14px; pointer-events: none; }
+    .control.has-prefix input { padding-left: 26px; }
+
+    .btn {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      width: 100%;
+      height: 44px;
+      margin-top: 22px;
+      border: 0;
+      border-radius: 10px;
+      background: var(--accent);
+      color: #fff;
+      font: 600 14px/1 var(--sans);
+      letter-spacing: 0.005em;
+      cursor: pointer;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+      transition: background-color 0.15s, transform 0.15s var(--ease), box-shadow 0.15s var(--ease);
     }
-    .ok { color: var(--good); }
-    .miss { color: var(--bad); }
-    .meta, small { color: var(--muted); font: 0.82rem/1.45 ui-sans-serif, system-ui, sans-serif; }
-    .notice, .section, .block { padding: 0.9rem 1.15rem; border-top: 1px solid var(--line); }
-    .notice { background: #f6efe4; }
-    p { margin: 0.35rem 0; }
-    ul, ol { margin: 0.3rem 0 0; padding-left: 1.15rem; }
-    li { margin: 0.25rem 0; }
-    table { width: 100%; border-collapse: collapse; }
-    td { padding: 0.55rem 0; vertical-align: top; border-top: 1px solid var(--line); }
-    tr:first-child td { border-top: 0; }
-    td:last-child {
-      text-align: right;
+    @media (prefers-color-scheme: dark) { .btn { color: #0b0f17; } }
+    .btn:hover { background: var(--accent-hover); transform: translateY(-1px); box-shadow: 0 6px 16px -6px var(--accent); }
+    .btn:active { transform: translateY(0); }
+    .btn:focus-visible { outline: none; box-shadow: 0 0 0 4px var(--accent-ring); }
+    .spinner { display: none; width: 16px; height: 16px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin 0.7s linear infinite; }
+    .btn.is-loading { pointer-events: none; opacity: 0.85; }
+    .btn.is-loading .spinner { display: inline-block; }
+    .form-foot { margin-top: 12px; color: var(--subtle); font-size: 12px; text-align: center; }
+
+    /* ---------- Badges, pills ---------- */
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 26px;
+      padding: 0 10px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 550;
       white-space: nowrap;
-      font: 500 0.95rem/1.4 ui-sans-serif, system-ui, sans-serif;
-      font-variant-numeric: tabular-nums;
     }
+    .pill svg { width: 14px; height: 14px; }
+    .pill.ok { background: var(--good-soft); color: var(--good); }
+    .pill.miss { background: var(--bad-soft); color: var(--bad); }
+    .pill.neutral { background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }
     .badge {
-      display: inline-block;
-      margin-left: 0.25rem;
-      padding: 0.05rem 0.35rem;
-      border: 1px solid var(--line);
-      font: 0.68rem/1.4 ui-sans-serif, system-ui, sans-serif;
+      display: inline-flex;
+      align-items: center;
+      height: 20px;
+      padding: 0 7px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      font-size: 11px;
+      font-weight: 600;
       letter-spacing: 0.02em;
+      text-transform: capitalize;
       vertical-align: 1px;
+      white-space: nowrap;
     }
-    .live { background: #e7f2eb; }
-    .sample { background: #f3efe6; }
-    .estimated { background: #f7f1e4; }
-    .calculated { background: #e8eef4; }
-    .manual { background: #f8ebe6; }
-    .stop { margin: 0 0 0.85rem; padding-bottom: 0.85rem; border-bottom: 1px solid var(--line); }
-    .stop:last-child { margin-bottom: 0; padding-bottom: 0; border-bottom: 0; }
-    .stop h3 { margin: 0; font-size: 1.15rem; font-weight: 500; }
+    .badge.live { background: var(--good-soft); color: var(--good); }
+    .badge.sample { background: var(--warn-soft); color: var(--warn); }
+    .badge.estimated { background: var(--info-soft); color: var(--info); }
+    .badge.calculated { background: var(--accent-soft); color: var(--accent); }
+    .badge.manual { background: var(--bad-soft); color: var(--bad); }
+
+    /* ---------- Summary ---------- */
+    .summary { overflow: hidden; }
+    .summary-top { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 22px 24px 0; }
+    .route { font-size: 20px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.3; }
+    .summary-sub { margin-top: 4px; color: var(--muted); font-size: 13px; }
+    .money { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 18px 24px 0; }
+    .money strong { font-size: clamp(32px, 4.5vw, 42px); font-weight: 700; letter-spacing: -0.035em; line-height: 1; font-variant-numeric: tabular-nums; }
+    .money .of { color: var(--muted); font-size: 15px; font-variant-numeric: tabular-nums; }
+    .money .verdict { font-size: 15px; font-weight: 600; }
+    .money.ok .verdict { color: var(--good); }
+    .money.miss .verdict { color: var(--bad); }
+    .meter { margin: 16px 24px 0; height: 8px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); overflow: hidden; }
+    .meter-fill {
+      height: 100%;
+      width: var(--fill);
+      border-radius: inherit;
+      background: linear-gradient(90deg, var(--accent), #7c3aed);
+      transform-origin: left;
+      animation: grow 0.9s var(--ease) 0.15s both;
+    }
+    .meter.over .meter-fill { background: linear-gradient(90deg, #f97316, var(--bad)); }
+    .stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 20px; border-top: 1px solid var(--border); }
+    @media (min-width: 640px) { .stats { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+    .stat { padding: 14px 24px; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+    @media (min-width: 640px) { .stat { border-bottom: 0; } .stat:last-child { border-right: 0; } }
+    @media (max-width: 639px) { .stat:nth-child(2n) { border-right: 0; } .stat:nth-last-child(-n+2) { border-bottom: 0; } }
+    .stat dt { color: var(--muted); font-size: 12px; font-weight: 500; }
+    .stat dd { margin: 2px 0 0; font-size: 17px; font-weight: 650; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+    .stat dd.ok { color: var(--good); }
+    .stat dd.miss { color: var(--bad); }
+    .checks { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 14px 24px; background: var(--surface-2); border-top: 1px solid var(--border); color: var(--muted); font-size: 13px; }
+    .checks .status { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+    .checks .status.ok { color: var(--good); }
+    .checks .status.miss { color: var(--bad); }
+    .sources { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+
+    /* ---------- Callouts ---------- */
+    .callout {
+      display: flex;
+      gap: 12px;
+      padding: 14px 16px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--surface);
+      color: var(--text-2);
+      font-size: 14px;
+    }
+    .callout svg { flex: none; width: 18px; height: 18px; margin-top: 2px; }
+    .callout.info { background: var(--info-soft); }
+    .callout.info svg { color: var(--info); }
+    .callout.warn { background: var(--warn-soft); }
+    .callout.warn svg { color: var(--warn); }
+    .callout.danger { background: var(--bad-soft); color: var(--bad); }
+    .callout strong { display: block; margin-bottom: 2px; color: var(--text); font-weight: 600; }
+    .callout.danger strong { color: var(--bad); }
+
+    @supports (background: color-mix(in srgb, red 50%, transparent)) {
+      .topbar { background: color-mix(in srgb, var(--bg) 80%, transparent); }
+      .callout.info { border-color: color-mix(in srgb, var(--info) 22%, transparent); }
+      .callout.warn { border-color: color-mix(in srgb, var(--warn) 25%, transparent); }
+      .callout.danger { border-color: color-mix(in srgb, var(--bad) 25%, transparent); }
+    }
+
+    /* ---------- Narrative ---------- */
+    .narrative { color: var(--text-2); font-size: 15px; line-height: 1.75; }
+
+    /* ---------- Timeline (rides) ---------- */
+    .timeline { position: relative; display: grid; gap: 0; }
+    .ride { position: relative; display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 12px; padding-bottom: 18px; }
+    .ride:last-child { padding-bottom: 0; }
+    .ride::before { content: ""; position: absolute; left: 17px; top: 36px; bottom: 0; width: 2px; background: var(--border); }
+    .ride:last-child::before { display: none; }
+    .ride-icon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); }
+    .ride-icon svg { width: 18px; height: 18px; }
+    .ride h3, .stay h3 { font-size: 14.5px; font-weight: 600; letter-spacing: -0.005em; }
+    .ride-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 2px; color: var(--muted); font-size: 13px; }
+    .ride-times { font-family: var(--mono); font-size: 12.5px; color: var(--text-2); }
+    .ride-price { margin-top: 6px; font-size: 13.5px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+    .ride-price b { color: var(--text); font-weight: 600; }
+    .why { margin-top: 4px; color: var(--muted); font-size: 12.5px; }
+    .prov b { font-weight: 600; color: var(--muted); }
+    .prov .status-expired, .prov .status-unavailable { color: var(--bad); }
+    .prov { margin-top: 4px; color: var(--subtle); font-size: 12px; line-height: 1.5; word-break: break-word; }
+
+    /* ---------- Stays ---------- */
+    .stays { display: grid; gap: 12px; }
+    .stay { padding: 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); transition: border-color 0.2s, transform 0.2s var(--ease); }
+    .stay:hover { border-color: var(--border-strong); transform: translateY(-1px); }
+    .stay-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+    .stay-dates { margin-top: 2px; color: var(--muted); font-size: 13px; }
+    .stay-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+    .stay-grid div { padding: 8px 10px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); }
+    .stay-grid span { display: block; color: var(--muted); font-size: 11.5px; }
+    .stay-grid b { font-size: 13.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+    /* ---------- Cost table ---------- */
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th { padding: 0 0 10px; color: var(--subtle); font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-align: left; text-transform: uppercase; }
+    th:last-child, td:last-child { text-align: right; }
+    td { padding: 12px 0; border-top: 1px solid var(--border); vertical-align: top; }
+    td:last-child { padding-left: 16px; white-space: nowrap; font-weight: 600; font-variant-numeric: tabular-nums; }
+    tbody tr { transition: background-color 0.15s; }
+    tbody tr:hover { background: var(--surface-2); }
+    .line-label { color: var(--text); font-weight: 500; }
+    tfoot td { border-top: 1px solid var(--border-strong); font-weight: 650; color: var(--text); }
+    tfoot tr:last-child td { border-top: 0; padding-top: 0; color: var(--muted); font-weight: 500; }
+
+    /* ---------- Lists ---------- */
+    .list { display: grid; }
+    .list li { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 11px 0; border-top: 1px solid var(--border); font-size: 14px; }
+    .list li:first-child { border-top: 0; padding-top: 0; }
+    .list .grow { min-width: 0; flex: 1; }
+    .list .muted { color: var(--muted); font-size: 13px; }
+    .list .amount { flex: none; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .tag { display: inline-block; margin-left: 6px; font-size: 12px; font-weight: 600; }
+    .tag.ok { color: var(--good); }
+    .tag.miss { color: var(--bad); }
+    .note { margin-bottom: 12px; color: var(--text-2); font-size: 14px; }
+
+    /* ---------- Trace ---------- */
+    details summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 20px; cursor: pointer; list-style: none; }
+    details summary::-webkit-details-marker { display: none; }
+    details summary:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent-ring); border-radius: var(--radius); }
+    .chev { width: 18px; height: 18px; color: var(--muted); transition: transform 0.25s var(--ease); }
+    details[open] .chev { transform: rotate(180deg); }
+    .trace { counter-reset: step; display: grid; gap: 10px; padding: 0 20px 20px; }
+    .trace li { counter-increment: step; position: relative; padding-left: 34px; color: var(--text-2); font-size: 13.5px; }
+    .trace li::before {
+      content: counter(step);
+      position: absolute;
+      left: 0;
+      top: 0;
+      display: grid;
+      place-items: center;
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .agent { display: inline-block; margin-right: 4px; padding: 0 6px; border-radius: 5px; background: var(--accent-soft); color: var(--accent); font-size: 11.5px; font-weight: 600; text-transform: capitalize; }
+
+    /* ---------- Empty state ---------- */
+    .empty { display: grid; place-items: center; min-height: 420px; padding: 48px 24px; text-align: center; }
+    .empty-icon { display: grid; place-items: center; width: 56px; height: 56px; margin: 0 auto 16px; border-radius: 16px; background: var(--accent-soft); color: var(--accent); }
+    .empty-icon svg { width: 26px; height: 26px; }
+    .empty h2 { font-size: 18px; font-weight: 650; letter-spacing: -0.015em; }
+    .empty p { max-width: 28rem; margin: 8px auto 0; color: var(--muted); font-size: 14px; }
+    .steps { display: grid; gap: 10px; max-width: 30rem; margin: 28px auto 0; text-align: left; }
+    @media (min-width: 640px) { .steps { grid-template-columns: repeat(3, 1fr); } }
+    .steps li { padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); color: var(--text-2); font-size: 13px; }
+    .steps b { display: block; margin-bottom: 2px; color: var(--accent); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; }
+
+    /* ---------- Motion ---------- */
+    .reveal { animation: rise 0.55s var(--ease) both; animation-delay: calc(var(--i, 0) * 60ms); }
+    @keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+    @keyframes grow { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: 0.01ms !important; animation-delay: 0ms !important; transition-duration: 0.01ms !important; }
+    }
+
     @media (max-width: 640px) {
-      .grid { grid-template-columns: 1fr; }
-      h1 { font-size: 2rem; }
+      .container { padding: 0 16px; }
+      .topbar-note span:last-child { display: none; }
+      .page-head { padding: 24px 0 18px; }
+      .summary-top, .money { padding-left: 18px; padding-right: 18px; }
+      .meter { margin-left: 18px; margin-right: 18px; }
+      .stat, .checks { padding-left: 18px; padding-right: 18px; }
+      .card-head { padding: 16px 16px 0; }
+      .card-body { padding: 12px 16px 16px; }
+      .stay-grid { grid-template-columns: 1fr 1fr; }
     }
   </style>
 </head>
 <body>
-  <main>
-    <header>
-      <p class="mark">India trip planner</p>
-      <h1>Portage</h1>
-      <p class="lede">A budget-constrained plan for a multi-city trip in India. Fares, hotel tax, meals, local travel, and an 8% contingency are added in code. Each price is marked live, sample, estimated, or calculated. Trains stay an IRCTC check until there is an authorized feed.</p>
-    </header>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="/">
+        <span class="logo" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
+        </span>
+        Portage
+      </a>
+      <p class="topbar-note"><span class="dot" aria-hidden="true"></span><span>Planning prototype · not a booking service</span></p>
+    </div>
+  </header>
 
-    <form method="post">
-      {% csrf_token %}
-      <div class="grid">
-        <label>From
-          <select name="origin">
-            {% for code, label in cities %}
-              <option value="{{ code }}" {% if code == form.origin %}selected{% endif %}>{{ label }}</option>
-            {% endfor %}
-          </select>
-        </label>
-        <label>Leave <input type="date" name="start_date" value="{{ form.start_date }}" required></label>
-        <label>First city
-          <select name="stop1_city">
-            {% for code, label in cities %}
-              <option value="{{ code }}" {% if code == form.stop1_city %}selected{% endif %}>{{ label }}</option>
-            {% endfor %}
-          </select>
-        </label>
-        <label>Nights there <input type="number" name="stop1_nights" min="1" max="4" value="{{ form.stop1_nights }}" required></label>
-        <label>Second city
-          <select name="stop2_city">
-            <option value="" {% if not form.stop2_city %}selected{% endif %}>No second city</option>
-            {% for code, label in cities %}
-              <option value="{{ code }}" {% if code == form.stop2_city %}selected{% endif %}>{{ label }}</option>
-            {% endfor %}
-          </select>
-        </label>
-        <label>Nights there <input type="number" name="stop2_nights" min="1" max="4" value="{{ form.stop2_nights }}" required></label>
-        <label>Travelers <input type="number" name="travelers" min="1" max="4" value="{{ form.travelers }}" required></label>
-        <label>Budget in INR <input type="number" name="budget" min="1" value="{{ form.budget }}" required></label>
-      </div>
-      <button type="submit">Plan the trip</button>
-    </form>
+  <div class="container">
+    <div class="page-head reveal">
+      <p class="eyebrow">India trip planner</p>
+      <h1>Plan a multi-city trip that fits your budget</h1>
+      <p class="lede">Fares, hotel tax, meals, local travel, and an 8% contingency are added in code. Each price is marked live, sample, estimated, or calculated. Trains stay an IRCTC check until there is an authorized feed.</p>
+    </div>
+  </div>
 
-    {% if error %}<p class="error" id="error">{{ error }}</p>{% endif %}
+  <main class="container layout">
+    <aside class="planner card reveal" style="--i:1">
+      <form method="post" id="plan-form">
+        {% csrf_token %}
+        <h2>Trip details</h2>
+        <p class="card-sub">Up to two cities, seven nights in total.</p>
 
-    {% if trip %}
-      {% with plan=trip.itinerary.plan %}
-      <article class="sheet">
-        <div class="summary">
-          {% if plan.route %}<p class="route">{{ plan.route }}</p>{% endif %}
-          <p class="money {% if plan.fits_budget %}ok{% else %}miss{% endif %}" id="total">
-            ₹{{ plan.total }} of ₹{{ plan.budget }}
+        <fieldset>
+          <legend>Departure</legend>
+          <div class="fields">
+            <label>
+              <span class="label">From</span>
+              <select name="origin">
+                {% for code, label in cities %}
+                  <option value="{{ code }}" {% if code == form.origin %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label>
+              <span class="label">Leave on</span>
+              <input type="date" name="start_date" value="{{ form.start_date }}" required>
+            </label>
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend>Stops</legend>
+          <div class="stop-row">
+            <label>
+              <span class="label">First city</span>
+              <select name="stop1_city">
+                {% for code, label in cities %}
+                  <option value="{{ code }}" {% if code == form.stop1_city %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label>
+              <span class="label">Nights</span>
+              <input type="number" name="stop1_nights" min="1" max="4" value="{{ form.stop1_nights }}" required>
+            </label>
+          </div>
+          <div class="stop-row">
+            <label>
+              <span class="label">Second city</span>
+              <select name="stop2_city" id="stop2-city">
+                <option value="" {% if not form.stop2_city %}selected{% endif %}>No second city</option>
+                {% for code, label in cities %}
+                  <option value="{{ code }}" {% if code == form.stop2_city %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label>
+              <span class="label">Nights</span>
+              <input type="number" name="stop2_nights" id="stop2-nights" min="1" max="4" value="{{ form.stop2_nights }}" required>
+            </label>
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend>Group</legend>
+          <div class="fields">
+            <label>
+              <span class="label">Travelers</span>
+              <input type="number" name="travelers" min="1" max="4" value="{{ form.travelers }}" required>
+            </label>
+            <label>
+              <span class="label">Total budget</span>
+              <span class="control has-prefix">
+                <span class="prefix" aria-hidden="true">₹</span>
+                <input type="number" name="budget" min="1" value="{{ form.budget }}" required aria-label="Total budget in INR">
+              </span>
+            </label>
+          </div>
+        </fieldset>
+
+        <button type="submit" class="btn" id="plan-button">
+          <span class="spinner" aria-hidden="true"></span>
+          <span>Plan the trip</span>
+        </button>
+        <p class="form-foot">The budget is one total for the whole group.</p>
+      </form>
+    </aside>
+
+    <section class="stack">
+      {% if error %}
+        <div class="callout danger reveal" role="alert">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
+          <div><strong>The trip could not be planned</strong><p class="error" id="error">{{ error }}</p></div>
+        </div>
+      {% endif %}
+
+      {% if trip %}
+        {% with plan=trip.itinerary.plan %}
+
+        <article class="card summary reveal" style="--i:2">
+          <div class="summary-top">
+            <div>
+              {% if plan.route %}<h2 class="route">{{ plan.route }}</h2>{% endif %}
+              <p class="summary-sub">{{ plan.travelers }} traveler{{ plan.travelers|pluralize }} · {{ plan.currency|default:"INR" }}</p>
+            </div>
             {% if plan.booked %}
-              {% if plan.fits_budget %}fits the budget{% else %}does not fit the budget{% endif %}
+              {% if plan.fits_budget %}
+                <span class="pill ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Within budget</span>
+              {% else %}
+                <span class="pill miss"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4M12 17h.01"/><circle cx="12" cy="12" r="9"/></svg>Over budget</span>
+              {% endif %}
             {% else %}
-              was not booked
+              <span class="pill neutral">Not booked</span>
             {% endif %}
-          </p>
-          <p class="meta {% if plan.valid %}ok{% else %}miss{% endif %}" id="checks">
-            {% if plan.valid %}The schedule checks passed.{% else %}The schedule checks failed.{% endif %}
-            {{ plan.report.live }} live, {{ plan.report.sample }} sample, {{ plan.report.estimated }} estimated, {{ plan.report.calculated }} calculated, {{ plan.report.manual }} manual.
-          </p>
-        </div>
+          </div>
 
-        {% if plan.fare_notice %}<p class="notice" id="fare-notice">{{ plan.fare_notice }}</p>{% endif %}
-        {% if plan.adjustment %}<p class="section" id="adjustment">{{ plan.adjustment }}</p>{% endif %}
+          <p class="money {% if plan.fits_budget %}ok{% else %}miss{% endif %}" id="total">
+            <strong>₹{{ plan.total|inr }}</strong>
+            <span class="of">of ₹{{ plan.budget|inr }}</span>
+            <span class="verdict">
+              {% if plan.booked %}
+                {% if plan.fits_budget %}fits the budget{% else %}does not fit the budget{% endif %}
+              {% else %}
+                was not booked
+              {% endif %}
+            </span>
+          </p>
 
-        <div class="section">
-          <h2>Itinerary</h2>
-          <p id="narrative">{{ trip.itinerary.narrative }}</p>
-        </div>
+          {% if plan.booked %}
+          <div class="meter {% if not plan.fits_budget %}over{% endif %}" role="progressbar" aria-label="Share of budget used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ plan.total|share_of:plan.budget }}" aria-valuetext="₹{{ plan.total|inr }} of ₹{{ plan.budget|inr }}">
+            <div class="meter-fill" style="--fill: {{ plan.total|share_of:plan.budget }}%"></div>
+          </div>
+
+          <dl class="stats">
+            <div class="stat">
+              <dt>{% if plan.fits_budget %}Left in budget{% else %}Over budget by{% endif %}</dt>
+              <dd class="{% if plan.fits_budget %}ok{% else %}miss{% endif %}">₹{{ plan.budget|gap:plan.total|inr }}</dd>
+            </div>
+            <div class="stat">
+              <dt>You asked for</dt>
+              <dd>₹{{ plan.requested_total|inr }}</dd>
+            </div>
+            <div class="stat">
+              <dt>Rides</dt>
+              <dd>{{ plan.legs|length }}</dd>
+            </div>
+            <div class="stat">
+              <dt>Hotel nights</dt>
+              <dd>{% with nights=plan.stays|total_nights %}{{ nights }} night{{ nights|pluralize }}{% endwith %}</dd>
+            </div>
+          </dl>
+          {% endif %}
+
+          <div class="checks" id="checks">
+            <span class="status {% if plan.valid %}ok{% else %}miss{% endif %}">
+              {% if plan.valid %}
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>The schedule checks passed.
+              {% else %}
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>The schedule checks failed.
+              {% endif %}
+            </span>
+            <span class="sources">
+              <span class="badge live">{{ plan.report.live }} live</span>
+              <span class="badge sample">{{ plan.report.sample }} sample</span>
+              <span class="badge estimated">{{ plan.report.estimated }} estimated</span>
+              <span class="badge calculated">{{ plan.report.calculated }} calculated</span>
+              <span class="badge manual">{{ plan.report.manual }} manual</span>
+            </span>
+          </div>
+        </article>
+
+        {% if plan.adjustment %}
+          <div class="callout warn reveal" style="--i:3" id="adjustment">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></svg>
+            <div><strong>The plan was adjusted</strong><p>{{ plan.adjustment }}</p></div>
+          </div>
+        {% endif %}
+
+        {% if plan.fare_notice %}
+          <div class="callout info reveal" style="--i:3" id="fare-notice">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
+            <div><strong>About these prices</strong><p>{{ plan.fare_notice }}</p></div>
+          </div>
+        {% endif %}
+
+        <section class="card reveal" style="--i:4">
+          <div class="card-head">
+            <h2 class="card-title">Itinerary</h2>
+            <span class="card-sub">{% if trip.itinerary.narrative_source == "bedrock" %}Drafted by Bedrock, price-checked{% else %}Written from the plan{% endif %}</span>
+          </div>
+          <div class="card-body"><p class="narrative" id="narrative">{{ trip.itinerary.narrative }}</p></div>
+        </section>
 
         {% if plan.recovery %}
-          <div class="section" id="recovery">
-            <h2>How this route was recovered</h2>
-            <p>{{ plan.recovery.reason }}</p>
-            <p>{{ plan.recovery.date_note }}</p>
-            <ul>
-              {% for suggestion in plan.recovery.suggestions %}
-                <li>{{ suggestion.label }}{% if suggestion.total %} — ₹{{ suggestion.total }}{% endif %}. {{ suggestion.detail }}</li>
-              {% endfor %}
-            </ul>
-          </div>
+          <section class="card reveal" style="--i:5" id="recovery">
+            <div class="card-head"><h2 class="card-title">How this route was recovered</h2></div>
+            <div class="card-body">
+              <p class="note">{{ plan.recovery.reason }}</p>
+              {% if plan.recovery.date_note %}<p class="note">{{ plan.recovery.date_note }}</p>{% endif %}
+              <ul class="list">
+                {% for suggestion in plan.recovery.suggestions %}
+                  <li>
+                    <div class="grow"><div>{{ suggestion.label }}</div><div class="muted">{{ suggestion.detail }}</div></div>
+                    {% if suggestion.total %}<span class="amount">₹{{ suggestion.total|inr }}</span>{% endif %}
+                  </li>
+                {% endfor %}
+              </ul>
+            </div>
+          </section>
         {% endif %}
 
         {% if plan.reductions %}
-          <div class="section">
-            <h2>Other budgets</h2>
-            <ul>
-              {% for cut in plan.reductions %}
-                <li>{{ cut.label }}: ₹{{ cut.total }} {% if cut.fits %}fits{% else %}does not fit{% endif %}</li>
+          <section class="card reveal" style="--i:5">
+            <div class="card-head">
+              <h2 class="card-title">Other budgets</h2>
+              <span class="card-sub">Shorter versions that were priced</span>
+            </div>
+            <div class="card-body">
+              <ul class="list">
+                {% for cut in plan.reductions %}
+                  <li>
+                    <div class="grow">{{ cut.label }}<span class="tag {% if cut.fits %}ok{% else %}miss{% endif %}">{% if cut.fits %}fits{% else %}does not fit{% endif %}</span></div>
+                    <span class="amount">₹{{ cut.total|inr }}</span>
+                  </li>
+                {% endfor %}
+              </ul>
+            </div>
+          </section>
+        {% endif %}
+
+        <div class="two-col">
+          <section class="card reveal" style="--i:6">
+            <div class="card-head">
+              <h2 class="card-title">Rides</h2>
+              <span class="card-sub">{{ plan.legs|length }} booked</span>
+            </div>
+            <div class="card-body">
+              {% if plan.legs %}
+                <ol class="timeline">
+                  {% for leg in plan.legs %}
+                    <li class="ride">
+                      <span class="ride-icon" aria-hidden="true">
+                        {% if leg.mode == "flight" %}
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/></svg>
+                        {% else %}
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="15" rx="3"/><path d="M4 11h16M8 18v3M16 18v3M8 14.5h.01M16 14.5h.01"/></svg>
+                        {% endif %}
+                      </span>
+                      <div>
+                        <h3>{{ leg.from_name }} to {{ leg.to_name }}</h3>
+                        <div class="ride-meta">
+                          <span>{{ leg.carrier }} {{ leg.id }}</span>
+                          <span class="ride-times">{{ leg.date }} · {{ leg.depart|slice:"11:16" }} → {{ leg.arrive|slice:"11:16" }}</span>
+                          <span class="badge {{ leg.source }}">{{ leg.source }}</span>
+                        </div>
+                        <p class="ride-price"><b>₹{{ leg.total|inr }}</b> for the group · ₹{{ leg.per_person|inr }} per person · {{ leg.mode }}</p>
+                        <p class="why">{{ leg.why }}</p>
+                        <p class="prov">{{ leg.quote }} · {{ leg.currency }} · <b class="status-{{ leg.data_status }}">{{ leg.data_status }}</b> · {{ leg.provider }} · <span title="Retrieved {{ leg.retrieved_at }}">retrieved {{ leg.retrieved_at|stamp }}</span>{% if leg.expires_at %} · <span title="Expires {{ leg.expires_at }}">expires {{ leg.expires_at|stamp }}</span>{% endif %}</p>
+                      </div>
+                    </li>
+                  {% endfor %}
+                </ol>
+              {% else %}
+                <p class="card-sub">No rides were booked.</p>
+              {% endif %}
+            </div>
+          </section>
+
+          <section class="card reveal" style="--i:7">
+            <div class="card-head">
+              <h2 class="card-title">Stay</h2>
+              <span class="card-sub">{{ plan.stays|length }} hotel{{ plan.stays|length|pluralize }}</span>
+            </div>
+            <div class="card-body">
+              {% if plan.stays %}
+                <div class="stays">
+                  {% for stay in plan.stays %}
+                    <div class="stay">
+                      <div class="stay-head">
+                        <div>
+                          <h3>{{ stay.name }}</h3>
+                          <p class="stay-dates">{{ stay.city_name }}, {{ stay.area }}</p>
+                          <p class="stay-dates">{{ stay.check_in }} to {{ stay.check_out }} · {{ stay.nights }} night{{ stay.nights|pluralize }}, {{ stay.rooms }} room{{ stay.rooms|pluralize }}</p>
+                        </div>
+                        <span class="badge {{ stay.source }}">{{ stay.source }}</span>
+                      </div>
+                      <div class="stay-grid">
+                        <div><span>Nightly</span><b>₹{{ stay.nightly|inr }}</b></div>
+                        <div><span>Rooms</span><b>₹{{ stay.room_total|inr }}</b></div>
+                        <div><span>Tax {{ stay.tax_rate }}%</span><b>₹{{ stay.tax|inr }}</b></div>
+                      </div>
+                      <p class="prov">{{ stay.quote }} · {{ stay.currency }} · <b class="status-{{ stay.data_status }}">{{ stay.data_status }}</b> · {{ stay.provider }} · <span title="Retrieved {{ stay.retrieved_at }}">retrieved {{ stay.retrieved_at|stamp }}</span>{% if stay.expires_at %} · <span title="Expires {{ stay.expires_at }}">expires {{ stay.expires_at|stamp }}</span>{% endif %}</p>
+                    </div>
+                  {% endfor %}
+                </div>
+              {% else %}
+                <p class="card-sub">No hotels were booked.</p>
+              {% endif %}
+            </div>
+          </section>
+        </div>
+
+        <section class="card reveal" style="--i:8">
+          <div class="card-head">
+            <h2 class="card-title">Cost breakdown</h2>
+            <span class="card-sub">{{ plan.lines|length }} line{{ plan.lines|length|pluralize }}</span>
+          </div>
+          <div class="card-body table-wrap">
+            <table>
+              <thead><tr><th scope="col">Item</th><th scope="col">Amount</th></tr></thead>
+              <tbody>
+                {% for line in plan.lines %}
+                  <tr>
+                    <td>
+                      <span class="line-label">{{ line.label }}</span> <span class="badge {{ line.source }}">{{ line.source }}</span>
+                      <p class="prov">{{ line.quote }} · {{ line.currency }} · <b class="status-{{ line.data_status }}">{{ line.data_status }}</b> · {{ line.provider }} · <span title="Retrieved {{ line.retrieved_at }}">retrieved {{ line.retrieved_at|stamp }}</span>{% if line.expires_at %} · <span title="Expires {{ line.expires_at }}">expires {{ line.expires_at|stamp }}</span>{% endif %}</p>
+                    </td>
+                    <td>₹{{ line.amount|inr }}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+              {% if plan.lines %}
+                <tfoot>
+                  <tr><td>Total</td><td>₹{{ plan.total|inr }}</td></tr>
+                  <tr><td>Budget</td><td>₹{{ plan.budget|inr }}</td></tr>
+                </tfoot>
+              {% endif %}
+            </table>
+          </div>
+        </section>
+
+        <section class="card reveal" style="--i:9">
+          <div class="card-head">
+            <h2 class="card-title">Not booked</h2>
+            <span class="card-sub">Shown for reference, not in the total</span>
+          </div>
+          <div class="card-body">
+            <p class="note">{{ plan.train_note }}</p>
+            <ul class="list">
+              {% for alt in plan.alternatives %}
+                <li>
+                  <div class="grow"><div>{{ alt.label }} <span class="badge {{ alt.source }}">{{ alt.source }}</span></div><div class="muted">{{ alt.reason }}</div></div>
+                  {% if alt.per_person %}<span class="amount">₹{{ alt.per_person|inr }}</span>{% endif %}
+                </li>
               {% endfor %}
             </ul>
           </div>
-        {% endif %}
-
-        <div class="section">
-          <h2>Cost</h2>
-          <table>
-            {% for line in plan.lines %}
-              <tr>
-                <td>{{ line.label }} <span class="badge {{ line.source }}">{{ line.quote }}</span><br><small>{{ line.currency }} · {{ line.data_status }} · {{ line.provider }} · retrieved {{ line.retrieved_at }}{% if line.expires_at %} · expires {{ line.expires_at }}{% endif %}</small></td>
-                <td>₹{{ line.amount }}</td>
-              </tr>
-            {% endfor %}
-          </table>
-        </div>
-
-        <div class="section">
-          <h2>Rides</h2>
-          {% for leg in plan.legs %}
-            <div class="stop">
-              <h3>{{ leg.from_name }} to {{ leg.to_name }}</h3>
-              <p>{{ leg.carrier }} {{ leg.id }}, {{ leg.mode }}, ₹{{ leg.per_person }} per person, ₹{{ leg.total }} for the group. <span class="badge {{ leg.source }}">{{ leg.quote }}</span></p>
-              <p><small>{{ leg.currency }} · {{ leg.data_status }} · {{ leg.provider }} · retrieved {{ leg.retrieved_at }}{% if leg.expires_at %} · expires {{ leg.expires_at }}{% endif %}</small></p>
-              <p>{{ leg.why }}</p>
-            </div>
-          {% endfor %}
-        </div>
-
-        <div class="section">
-          <h2>Stay</h2>
-          {% for stay in plan.stays %}
-            <div class="stop">
-              <h3>{{ stay.name }}</h3>
-              <p>{{ stay.city_name }}, {{ stay.area }}. ₹{{ stay.nightly }} a night, {{ stay.nights }} night{{ stay.nights|pluralize }}, {{ stay.rooms }} room{{ stay.rooms|pluralize }}. Room ₹{{ stay.room_total }}, tax {{ stay.tax_rate }}% ₹{{ stay.tax }}. <span class="badge {{ stay.source }}">{{ stay.quote }}</span></p>
-              <p><small>{{ stay.currency }} · {{ stay.data_status }} · {{ stay.provider }} · retrieved {{ stay.retrieved_at }}{% if stay.expires_at %} · expires {{ stay.expires_at }}{% endif %}</small></p>
-              <p>{{ stay.check_in }} to {{ stay.check_out }}.</p>
-            </div>
-          {% endfor %}
-        </div>
-
-        <div class="section">
-          <h2>Not booked</h2>
-          <p>{{ plan.train_note }}</p>
-          <ul>
-            {% for alt in plan.alternatives %}
-              <li>{{ alt.label }}{% if alt.per_person %} — ₹{{ alt.per_person }}{% endif %}. {{ alt.reason }} <span class="badge {{ alt.source }}">{{ alt.source }}</span></li>
-            {% endfor %}
-          </ul>
-        </div>
+        </section>
 
         {% if plan.issues %}
-          <div class="section">
-            <h2>Schedule problems</h2>
-            <ul>{% for issue in plan.issues %}<li>{{ issue.detail }}</li>{% endfor %}</ul>
+          <div class="callout danger reveal" style="--i:10">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M15 9l-6 6M9 9l6 6"/></svg>
+            <div>
+              <strong>Schedule problems</strong>
+              <ul>{% for issue in plan.issues %}<li>{{ issue.detail }}</li>{% endfor %}</ul>
+            </div>
           </div>
         {% endif %}
 
-        <div class="section">
-          <h2>How the plan was built</h2>
-          <ol id="trace">
+        <details class="card reveal" style="--i:10">
+          <summary>
+            <span><span class="card-title">How the plan was built</span> <span class="card-sub">· {{ plan.steps|length }} step{{ plan.steps|length|pluralize }}</span></span>
+            <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </summary>
+          <ol class="trace" id="trace">
             {% for step in plan.steps %}
-              <li><strong>{{ step.agent }}</strong> — {{ step.action }}. {{ step.detail }}</li>
+              <li><span class="agent">{{ step.agent }}</span> {{ step.action }}. {{ step.detail }}</li>
             {% endfor %}
           </ol>
+        </details>
+
+        {% endwith %}
+      {% elif not error %}
+        <div class="card empty reveal" style="--i:2">
+          <div>
+            <div class="empty-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 20 3 17V4l6 3 6-3 6 3v13l-6-3-6 3Z"/><path d="M9 7v13M15 4v13"/></svg>
+            </div>
+            <h2>Your plan will appear here</h2>
+            <p>Choose where you're going and how much you can spend. Portage prices every ride, room, and meal, then checks the connections.</p>
+            <ol class="steps">
+              <li><b>Step 1</b>Pick one or two cities</li>
+              <li><b>Step 2</b>Set the group budget</li>
+              <li><b>Step 3</b>Review the costed plan</li>
+            </ol>
+          </div>
         </div>
-      </article>
-      {% endwith %}
-    {% endif %}
+      {% endif %}
+    </section>
   </main>
+
+  <script>
+    // Progressive enhancement only: without JavaScript the form posts exactly as before
+    // and the server (Django view + gate) remains the source of truth for validation.
+    (function () {
+      var form = document.getElementById("plan-form");
+      var button = document.getElementById("plan-button");
+      var origin = form.elements.origin;
+      var city1 = form.elements.stop1_city;
+      var nights1 = form.elements.stop1_nights;
+      var city2 = document.getElementById("stop2-city");
+      var nights2 = document.getElementById("stop2-nights");
+      var resetTimer = null;
+
+      // Same messages the server returns (gate checkRequest, views._payload).
+      var SAME_CITY = "Each city has to be different from the one before it.";
+      var TOO_LONG = "Choose a trip of 1 to 7 nights.";
+
+      function validate() {
+        // A disabled field is not submitted, and the view ignores stop2_nights when
+        // no second city is chosen, so disabling it is safe.
+        nights2.disabled = !city2.value;
+        city1.setCustomValidity(city1.value === origin.value ? SAME_CITY : "");
+        city2.setCustomValidity(city2.value && city2.value === city1.value ? SAME_CITY : "");
+        nights1.setCustomValidity("");
+        nights2.setCustomValidity("");
+        var total = (parseInt(nights1.value, 10) || 0) + (city2.value ? (parseInt(nights2.value, 10) || 0) : 0);
+        var target = city2.value ? nights2 : nights1;
+        if (total > 7 && target.validity.valid) target.setCustomValidity(TOO_LONG);
+      }
+
+      function idle() {
+        clearTimeout(resetTimer);
+        button.classList.remove("is-loading");
+        button.removeAttribute("aria-busy");
+      }
+
+      [origin, city1, nights1, city2, nights2].forEach(function (field) {
+        field.addEventListener("input", validate);
+        field.addEventListener("change", validate);
+      });
+
+      // "submit" only fires once constraint validation has passed.
+      form.addEventListener("submit", function () {
+        button.classList.add("is-loading");
+        button.setAttribute("aria-busy", "true");
+        // If the user stops the request, no new page arrives; never leave the button stuck.
+        resetTimer = setTimeout(idle, 30000);
+      });
+
+      // pageshow covers first load, restored form values, and the back/forward cache.
+      window.addEventListener("pageshow", function () { idle(); validate(); });
+      validate();
+    })();
+  </script>
 </body>
 </html>
