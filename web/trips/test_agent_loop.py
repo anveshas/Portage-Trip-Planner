@@ -9,6 +9,45 @@ from trips.agent.fake import FakeModel, answer, use_tools
 from trips.agent.loop import MAX_MODEL_CALLS, SYSTEM, AgentError, run_agent
 from trips.agent.tools import TOOL_CONFIG, ToolResult
 
+WANTED = {
+    "origin": "Delhi", "start_date": "2026-12-10", "travelers": 2, "budget": 60000,
+    "stops": [{"city": "Jaipur", "nights": 2}],
+}
+
+
+def booked(total):
+    """The smallest booked plan the agent will accept."""
+    return {
+        "booked": True, "valid": True, "total": total, "fits_budget": True, "budget": 60000, "travelers": 2,
+        "origin_code": "DEL", "route": "DEL → JAI → DEL", "fare_notice": "",
+        "legs": [{"date": "2026-12-10", "carrier": "AI", "from_name": "Delhi", "to_name": "Jaipur",
+                  "source": "sample", "total": 100}],
+        "stays": [{"city": "JAI", "city_name": "Jaipur", "name": "Hotel", "nights": 2, "check_in": "2026-12-10",
+                   "room_total": 100, "source": "sample"}],
+    }
+
+
+def keep_plan(requirements, tools, *results):
+    """Run one plan_trip per result against requirements every plan satisfies.
+
+    The first result is the code's own pricing of the request.
+    """
+    priced = {}  # what was priced for each set of arguments, as a budget check would find it
+
+    def run_tool(name, arguments):
+        if name == "plan_trip":
+            result = tools(name, arguments)
+            priced[id(arguments)] = result.plan
+            return result
+        total = priced[id(arguments)]["total"]
+        return ToolResult({"booked": True, "total": total, "fits_budget": True, "over_by": 0, "costs": {}})
+
+    def compare(wanted, plan, original):
+        return ToolResult({"changes": [], "saves": 0, "costs_more": 0})
+
+    calls = [use_tools((f"t{n}", "plan_trip", {})) for n in range(len(results) - 1)]
+    return run_agent("Plan it", FakeModel(*calls, answer("Done.")), run_tool, compare, requirements)
+
 
 class FakeTools:
     """Returns the queued results in order and records what was asked."""
@@ -30,7 +69,8 @@ class AgentLoopTests(SimpleTestCase):
     def test_answers_without_tools(self):
         model, tools = FakeModel(answer("Where do you want to start?")), FakeTools()
         result = run_agent("Plan me a trip", model, tools)
-        self.assertEqual((result.answer, result.plan, result.tool_calls), ("Where do you want to start?", None, []))
+        self.assertEqual((result.model_answer, result.plan, result.tool_calls), ("Where do you want to start?", None, []))
+        self.assertNotIn("Where do you want to start?", result.answer)
         self.assertEqual(model.calls, [{
             "messages": [{"role": "user", "content": [{"text": "Plan me a trip"}]}],
             "system": SYSTEM,
@@ -43,7 +83,7 @@ class AgentLoopTests(SimpleTestCase):
         tools = FakeTools(ToolResult({"results": ["Udaipur"]}))
         result = run_agent("Somewhere like udai", model, tools)
         self.assertEqual(tools.calls, [("search_city", {"query": "udai"})])
-        self.assertEqual((result.answer, result.tool_calls), ("Udaipur it is.", ["search_city"]))
+        self.assertEqual((result.model_answer, result.tool_calls), ("Udaipur it is.", ["search_city"]))
         self.assertEqual(model.calls[1]["messages"], [
             {"role": "user", "content": [{"text": "Somewhere like udai"}]},
             request["output"]["message"],
@@ -66,54 +106,44 @@ class AgentLoopTests(SimpleTestCase):
         model = FakeModel(use_tools(("t1", "plan_trip", {})), answer("Which dates?"))
         tools = FakeTools(ToolResult({"error": "start_date must be YYYY-MM-DD"}, is_error=True))
         result = run_agent("Plan it", model, tools)
-        self.assertEqual(result.answer, "Which dates?")
+        self.assertNotIn("Which dates?", result.answer)
         self.assertEqual(
             model.calls[1]["messages"][-1]["content"],
             [result_block("t1", {"error": "start_date must be YYYY-MM-DD"}, status="error")],
         )
 
     def test_keeps_the_last_successful_plan(self):
-        model = FakeModel(
-            use_tools(("t1", "plan_trip", {"n": 1})),
-            use_tools(("t2", "plan_trip", {"n": 2})),
-            use_tools(("t3", "plan_trip", {"n": 3})),
-            answer("Here it is."),
-        )
-        tools = FakeTools(
-            ToolResult({}, plan={"booked": True, "total": 1}),
-            ToolResult({}, plan={"booked": True, "total": 2}),
-            ToolResult({"error": "no"}, is_error=True),
-        )
-        result = run_agent("Plan it", model, tools)
-        self.assertEqual(result.plan, {"booked": True, "total": 2})
-        self.assertEqual(result.tool_calls, ["plan_trip"] * 3)
+        results = [ToolResult({}, plan=booked(1)), ToolResult({}, plan=booked(2)),
+                   ToolResult({"error": "no"}, is_error=True)]
+        result = keep_plan(WANTED, FakeTools(*results), *results)
+        self.assertEqual(result.plan, booked(2))
+        self.assertEqual(result.tool_calls, ["plan_trip"] * 2)
 
     # Results that must never become the plan.
     NOT_PLANS = {
-        "unroutable": ToolResult({}, plan={"booked": False, "total": 0}),
-        "booked is missing": ToolResult({}, plan={"total": 1}),
-        "booked is null": ToolResult({}, plan={"booked": None}),
-        "booked is text": ToolResult({}, plan={"booked": "true"}),
-        "booked is a number": ToolResult({}, plan={"booked": 1}),
+        "unroutable": ToolResult({}, plan={**booked(0), "booked": False}),
+        "booked is missing": ToolResult({}, plan={"valid": True, "total": 1, "fits_budget": True}),
+        "booked is null": ToolResult({}, plan={**booked(1), "booked": None}),
+        "booked is text": ToolResult({}, plan={**booked(1), "booked": "true"}),
+        "booked is a number": ToolResult({}, plan={**booked(1), "booked": 1}),
+        "failed validation": ToolResult({}, plan={**booked(1), "valid": False}),
+        "total is missing": ToolResult({}, plan={"booked": True, "valid": True, "fits_budget": True}),
         "plan is not an object": ToolResult({}, plan=["booked"]),
         "failed call": ToolResult({"error": "no"}, is_error=True),
-        "failed call with a plan": ToolResult({"error": "no"}, is_error=True, plan={"booked": True}),
+        "failed call with a plan": ToolResult({"error": "no"}, is_error=True, plan=booked(1)),
     }
 
-    def plan_after(self, *results):
-        calls = [use_tools((f"t{n}", "plan_trip", {})) for n in range(len(results))]
-        return run_agent("Plan it", FakeModel(*calls, answer("Done.")), FakeTools(*results)).plan
-
     def test_only_a_booked_result_replaces_a_booked_plan(self):
-        booked = {"booked": True, "total": 50540}
         for label, later in self.NOT_PLANS.items():
             with self.subTest(label):
-                self.assertEqual(self.plan_after(ToolResult({}, plan=booked), later), booked)
+                results = [ToolResult({}, plan=booked(50540)), later]
+                self.assertEqual(keep_plan(WANTED, FakeTools(*results), *results).plan, booked(50540))
 
     def test_has_no_plan_when_nothing_was_booked(self):
         for label, only in self.NOT_PLANS.items():
             with self.subTest(label):
-                self.assertIsNone(self.plan_after(only))
+                results = [only, only]
+                self.assertIsNone(keep_plan(WANTED, FakeTools(*results), *results).plan)
 
     def test_keeps_the_whole_history_across_tool_rounds(self):
         first = use_tools(("t1", "search_city", {"query": "udai"}))
@@ -148,7 +178,7 @@ class AgentLoopTests(SimpleTestCase):
         request = use_tools(("t1", "search_city", {"query": "goa"}))
         model = FakeModel(*[request] * (MAX_MODEL_CALLS - 1), answer("Done."))
         tools = FakeTools(*[ToolResult({})] * (MAX_MODEL_CALLS - 1))
-        self.assertEqual(run_agent("Plan it", model, tools).answer, "Done.")
+        self.assertEqual(run_agent("Plan it", model, tools).model_answer, "Done.")
 
     def test_an_unexpected_tool_exception_becomes_an_error_result(self):
         def broken_tool(name, arguments):
@@ -157,7 +187,7 @@ class AgentLoopTests(SimpleTestCase):
         model = FakeModel(use_tools(("t1", "plan_trip", {})), answer("Sorry."))
         with self.assertLogs("trips.agent.loop", level="ERROR"):
             result = run_agent("Plan it", model, broken_tool)
-        self.assertEqual((result.answer, result.plan, result.tool_calls), ("Sorry.", None, ["plan_trip"]))
+        self.assertEqual((result.model_answer, result.plan, result.tool_calls), ("Sorry.", None, ["plan_trip"]))
         # The model is told the tool failed, not what was inside the exception.
         self.assertEqual(
             model.calls[1]["messages"][-1]["content"],

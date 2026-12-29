@@ -20,6 +20,7 @@ import (
 
 const (
 	maxToolBody     = 16 << 10
+	maxCompareBody  = 256 << 10 // two whole plans
 	defaultMatches  = 5
 	maxMatches      = 10
 	minQueryLetters = 2
@@ -47,7 +48,7 @@ func registerTools(mux *http.ServeMux, inventory catalog.Inventory, flights prov
 	// price decodes a trip and prices it exactly as asked.
 	price := func(w http.ResponseWriter, r *http.Request) (plan.Result, bool) {
 		var request plan.Request
-		if err := decodeStrict(w, r, &request); err != nil {
+		if err := decodeStrict(w, r, &request, maxToolBody); err != nil {
 			fail(w, err)
 			return plan.Result{}, false
 		}
@@ -70,9 +71,27 @@ func registerTools(mux *http.ServeMux, inventory catalog.Inventory, flights prov
 			writeJSON(w, http.StatusOK, plan.CheckBudget(result))
 		}
 	})
+	// The agent loop calls this itself; it is not one of the model's tools.
+	mux.HandleFunc("POST /v1/tools/compare_plans", func(w http.ResponseWriter, r *http.Request) {
+		var args struct {
+			Requirements plan.Request `json:"requirements"`
+			Plan         plan.Result  `json:"plan"`
+			Original     *plan.Result `json:"original"` // the priced request, if there is one
+		}
+		if err := decodeStrict(w, r, &args, maxCompareBody); err != nil {
+			fail(w, err)
+			return
+		}
+		comparison, err := plan.Compare(args.Requirements, args.Plan, args.Original)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, comparison)
+	})
 	mux.HandleFunc("POST /v1/tools/search_city", func(w http.ResponseWriter, r *http.Request) {
 		args := searchArgs{Limit: defaultMatches}
-		if err := decodeStrict(w, r, &args); err != nil {
+		if err := decodeStrict(w, r, &args, maxToolBody); err != nil {
 			fail(w, err)
 			return
 		}
@@ -96,8 +115,8 @@ func registerTools(mux *http.ServeMux, inventory catalog.Inventory, flights prov
 }
 
 // decodeStrict reads exactly one JSON object with only known fields.
-func decodeStrict(w http.ResponseWriter, r *http.Request, into any) error {
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxToolBody))
+func decodeStrict(w http.ResponseWriter, r *http.Request, into any, limit int64) error {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(into); err != nil {
 		return errors.New("invalid input: " + strings.TrimPrefix(err.Error(), "json: "))

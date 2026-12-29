@@ -68,7 +68,18 @@ TOOL_CONFIG = {
     ]
 }
 
-TOOL_NAMES = [tool["toolSpec"]["name"] for tool in TOOL_CONFIG["tools"]]
+TOOL_NAMES = [tool["toolSpec"]["name"] for tool in TOOL_CONFIG["tools"]]  # the ones the gate runs
+
+# The model cannot write to the user. It picks a topic, and code asks the question.
+ASK_TOPICS = ("origin", "start_date", "travelers", "budget", "cities_and_nights", "city_in_region", "city_order")
+
+TOOL_CONFIG["tools"].append(
+    _spec(
+        "ask_user",
+        "Ask the user for something missing or unclear. Your own text is never shown to them.",
+        _object({"topic": {"type": "string", "enum": list(ASK_TOPICS)}}, ["topic"]),
+    )
+)
 
 
 @dataclass
@@ -76,6 +87,7 @@ class ToolResult:
     content: dict  # what the model is told
     is_error: bool = False
     plan: dict | None = None  # the gate's full plan, for plan_trip only
+    internal: bool = False  # the error text is technical and not for the user
 
 
 def _fields(item, *names):
@@ -98,14 +110,25 @@ def summarize(plan):
     }
 
 
+def compare_plans(requirements, plan, original=None):
+    """What a plan changes from the requirements, worked out by the gate. Not a model tool."""
+    arguments = {"requirements": requirements, "plan": plan, "original": original}
+    try:
+        return ToolResult(gate.call_tool("compare_plans", arguments))
+    except (RuntimeError, OSError, ValueError) as exc:
+        return ToolResult({"error": str(exc)}, is_error=True)
+
+
 def run_tool(name, arguments):
     """Run one tool call. A bad call returns an error result so the model can correct it."""
     if name not in TOOL_NAMES:
         return ToolResult({"error": f"unknown tool {name}"}, is_error=True)
     try:
         result = gate.call_tool(name, arguments)
-    except (RuntimeError, OSError, ValueError) as exc:
+    except RuntimeError as exc:  # the gate's own explanation
         return ToolResult({"error": str(exc)}, is_error=True)
+    except (OSError, ValueError) as exc:
+        return ToolResult({"error": str(exc)}, is_error=True, internal=True)
     if name == "plan_trip":
         return ToolResult(summarize(result), plan=result)
     return ToolResult(result)

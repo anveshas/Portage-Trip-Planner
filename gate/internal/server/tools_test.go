@@ -104,3 +104,32 @@ func TestToolsRejectBadInput(t *testing.T) {
 		}
 	}
 }
+
+func TestComparePlansAcceptsTheGatesOwnPlans(t *testing.T) {
+	handler := New()
+	fetch := func(body string) string {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/tools/plan_trip", strings.NewReader(body)))
+		return recorder.Body.String()
+	}
+	original := fetch(demoTrip)
+	want := `{"requirements":` + strings.Replace(demoTrip, `"JAI"`, `"Jaipur"`, 1)
+	shorter := fetch(strings.Replace(demoTrip, `{"city":"BOM","nights":2}`, `{"city":"BOM","nights":1}`, 1))
+	code, body := post(t, handler, "/v1/tools/compare_plans", want+`,"plan":`+shorter+`,"original":`+original+`}`)
+	if code != http.StatusOK || len(body["changes"].([]any)) != 2 || body["saves"].(float64) <= 0 {
+		t.Fatalf("%d %v", code, body)
+	}
+	// The requested trip changes nothing, and needs no baseline.
+	code, body = post(t, handler, "/v1/tools/compare_plans", want+`,"plan":`+original+`,"original":null}`)
+	if code != http.StatusOK || len(body["changes"].([]any)) != 0 || body["fits_budget"] != true {
+		t.Fatalf("%d %v", code, body)
+	}
+	for name, input := range map[string]string{
+		"no plan": want + `}`,
+		"too big": want + `,"plan":` + original + strings.Repeat(" ", maxCompareBody) + `}`,
+	} {
+		if code, _ := post(t, handler, "/v1/tools/compare_plans", input); code != http.StatusBadRequest {
+			t.Errorf("%s: %d", name, code)
+		}
+	}
+}

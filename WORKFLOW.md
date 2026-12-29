@@ -198,19 +198,52 @@ Bedrock uses the same audit. A failing draft is discarded and the template is sa
 
 ## Agent tools
 
-The gate has three endpoints for a model that calls tools. Each takes one JSON object of at most 16 KB and rejects unknown fields.
+The gate has three endpoints for a model that calls tools, and one, `compare_plans`, that only the agent loop calls. Each takes one JSON object and rejects unknown fields. The limit is 16 KB, or 256 KB for `compare_plans`.
 
 | Endpoint | Input | Returns |
 |---|---|---|
 | `POST /v1/tools/search_city` | `query` (2 to 80 characters), `limit` (1 to 10, default 5) | matching cities |
 | `POST /v1/tools/plan_trip` | the same trip as `/v1/plan` | the plan for exactly that trip |
-| `POST /v1/tools/check_budget` | the same trip as `/v1/plan` | total, amount over or remaining, and cost by category |
+| `POST /v1/tools/check_budget` | the same trip as `/v1/plan` | total, amount over or remaining, cost by category, and `fare_notice` |
+| `POST /v1/tools/compare_plans` | `requirements` (the user's trip), `plan` (a booked plan), `original` (the priced request, or null) | every requirement the plan changes, the fit against the required budget, and the saving on `original` |
 
 Unlike `/v1/plan`, the tools never swap in a cheaper shape. An over-budget trip comes back with `fits_budget: false`, so the caller decides what to change.
 
-In `web/trips/agent/`, `tools.py` describes the tools to Bedrock and runs them, `model.py` calls the Converse API, and `fake.py` is a scripted model for tests. `run_agent()` in `loop.py` calls the model, runs every tool it asks for and sends the results back until it answers. It calls the model at most 8 times for one prompt, and raises `AgentError` if the model is still asking for tools then or sends a reply it cannot use. An unexpected exception in a tool is logged and reported to the model as an error result. `web/trips/test_agent_loop.py` covers this with the scripted model.
+In `web/trips/agent/`, `tools.py` describes the tools to Bedrock and runs them, `model.py` calls the Converse API, and `fake.py` is a scripted model for tests. `run_agent()` in `loop.py` calls the model, runs the tools it asks for and sends the results back until it answers. `ask_user` is handled in the loop and never reaches the gate. An unexpected exception in a tool is logged and reported to the model as an error result.
 
-The web app does not call the agent yet, and the agent's answer text does not go through the price audit.
+The web app does not call the agent yet.
+
+## Requirements, replanning and the answer
+
+`run_agent(..., requirements=...)` takes what the user asked for from the caller: `origin`, `start_date`, `travelers`, `budget`, `stops` (`city` and `nights`) and optionally `fixed_order`. It is never taken from the model, and every plan is judged against it. A missing or unreadable field means no plan is accepted and the answer asks for it. A constraint the agent does not know also means no plan is accepted, and the answer says it cannot be checked.
+
+**Before pricing** (`gate_data.py`): only `origin`, `start_date`, `travelers`, `budget` and `stops` (`city`, `nights`) are passed to the gate; any other key, including `BUDGET`, is dropped, and the user's budget replaces the model's. A trip with a wrong type, another number of travelers or another start date is refused without pricing, because neither is a way to save money. Missing fields are left to the gate.
+
+**After pricing:** origin, cities, nights and order can only be judged once the gate has matched the names.
+
+1. Before the model runs, the code prices exactly the requested trip. Only that result is called the trip as requested.
+2. A plan counts only when it is booked, passes the schedule checks and has every field the answer uses. Each is compared with the requirements by `compare_plans`.
+3. A plan is accepted or offered only when a `check_budget` agrees with its total and its fit.
+4. A plan that changes nothing is accepted. A later one for the same trip replaces an earlier one.
+5. A plan that changes only the city order is accepted if it is cheaper, `fixed_order` is off, and the requested order is over budget or has no route.
+6. Anything else is never accepted. It is listed once as an alternative that needs the user's approval. Cities and nights may differ in an alternative.
+
+| `status` | Meaning | Plan attached |
+|---|---|---|
+| `within_budget` | a confirmed plan keeps the requirements and fits | yes |
+| `over_budget` | a confirmed plan keeps the requirements, does not fit, and no alternative fits | yes |
+| `needs_approval` | nothing that keeps the requirements fits, and a confirmed alternative does | the over-budget one, if any |
+| `not_priced` | the gate found no route for the request and nothing confirmed fits | no |
+| `failed` | the request, or every trip tried, could not be priced, validated or checked | no plan, original or alternative |
+| `needs_details` | the requirements are incomplete or contain something unsupported | no |
+
+Limits: 3 `plan_trip` calls and 20 tool calls by the model, checked before a tool runs, and 12 model calls. A refused trip uses up an attempt. If the model is cut off, fails or hits the call limit, priced work is still returned. With no requirements, nothing priced and nothing asked, the error is raised.
+
+Code writes every word of `answer`, and it is the only field meant for the user. Nothing the model writes is shown. To ask something, the model calls `ask_user` with one of the fixed topics, and the code words the question. It does not ask again for the origin, date, travelers or budget once the gate has accepted the request. `model_answer` and `stopped` are for logs and evaluation. The answer always says that nothing is booked and prices are not confirmed.
+
+Every plan, budget check and comparison from the gate is checked field by field before use. A malformed one is ignored, and earlier priced plans are kept.
+
+The gate already books the cheapest ride and hotel, so savings can only come from changing the trip itself. `web/trips/test_agent_loop.py`, `test_agent_replan.py` and `test_agent_safety.py` cover these rules with a scripted model.
 
 ## Health
 
@@ -263,8 +296,8 @@ Things worth clicking:
 | `web/trips/gate.py` | HTTP call to the gate and the ready check |
 | `web/trips/narrative.py` | Template text and the price audit |
 | `web/trips/bedrock.py` | Converse API call and the optional Nova draft |
-| `web/trips/agent/` | Agent tools, models and the tool-calling loop |
-| `gate/internal/server/tools.go` | The three tool endpoints |
+| `web/trips/agent/` | Agent tools, models, the tool-calling loop and replanning |
+| `gate/internal/server/tools.go` | The four tool endpoints |
 | `web/trips/templates/trips/home.html` | The page |
 | `web/trips/models.py` | `Trip` and `Itinerary` |
 | `gate/cmd/gate/main.go` | Process entry, port 8080 |

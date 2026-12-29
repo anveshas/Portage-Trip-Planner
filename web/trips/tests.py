@@ -136,27 +136,75 @@ class PlannerFlowTests(TestCase):
         self.assertTrue(rejected.is_error)
         self.assertEqual(rejected.content, {"error": "travelers must be between 1 and 4"})
 
-    def test_agent_keeps_the_booked_plan_and_passes_on_the_fare_notice(self):
-        def trip(second_city):
-            return {
-                "origin": "DEL", "start_date": "2026-12-10", "travelers": 2, "budget": 80000,
-                "stops": [{"city": "JAI", "nights": 2}, {"city": second_city, "nights": 2}],
-            }
+    @staticmethod
+    def _agent_trip(*stops, budget=80000, travelers=2):
+        return {
+            "origin": "Delhi", "start_date": "2026-12-10", "travelers": travelers, "budget": budget,
+            "stops": [{"city": city, "nights": nights} for city, nights in stops],
+        }
 
+    def _agent(self, wanted, *attempts, text="Done."):
+        calls = [use_tools((f"t{n}", "plan_trip", trip)) for n, trip in enumerate(attempts)]
+        model = FakeModel(*calls, answer(text))
+        return run_agent("Plan it", model, requirements=wanted), model
+
+    def test_agent_keeps_the_booked_plan_and_passes_on_the_fare_notice(self):
+        wanted = self._agent_trip(("Jaipur", 2), ("Mumbai", 2))
         # The sample inventory has a route through Mumbai and none from Jaipur to Goa.
-        model = FakeModel(
-            use_tools(("t1", "plan_trip", trip("BOM"))),
-            use_tools(("t2", "plan_trip", trip("GOI"))),
-            use_tools(("t3", "check_budget", trip("BOM"))),
-            answer("Done."),
-        )
-        result = run_agent("Plan it", model)
-        self.assertEqual((result.plan["booked"], result.plan["total"]), (True, 50540))
-        sent = [message["content"][0]["toolResult"]["content"][0]["json"] for message in model.calls[-1]["messages"][2::2]]
-        self.assertEqual([content["booked"] for content in sent], [True, False, True])
-        self.assertIn("not confirmed tickets", sent[0]["fare_notice"])
-        self.assertIn("nothing here is a confirmed fare", sent[1]["fare_notice"])
-        self.assertIn("not confirmed tickets", sent[2]["fare_notice"])
+        result, model = self._agent(wanted, self._agent_trip(("JAI", 2), ("GOI", 2)))
+        self.assertEqual((result.status, result.plan["total"], result.proposals), ("within_budget", 50540, []))
+        sent = model.calls[-1]["messages"][2]["content"][0]["toolResult"]["content"][0]["json"]
+        self.assertFalse(sent["booked"])
+        self.assertIn("nothing here is a confirmed fare", sent["fare_notice"])
+        self.assertIn("not confirmed tickets", model.calls[0]["messages"][0]["content"][1]["text"])
+        self.assertIn("not confirmed tickets", result.answer)
+
+    def test_agent_offers_a_cheaper_trip_without_applying_it(self):
+        wanted = self._agent_trip(("Jaipur", 2), ("Mumbai", 2), budget=40000)
+        result, _ = self._agent(wanted, self._agent_trip(("JAI", 2), budget=40000))
+        self.assertEqual((result.original["total"], result.plan["total"], result.status), (50540, 50540, "needs_approval"))
+        offered = result.proposals[0]
+        fields = [change["field"] for change in offered["comparison"]["changes"]]
+        self.assertEqual(fields, ["destinations", "total_nights", "nights_per_city"])
+        self.assertIn("₹10,540 over your ₹40,000 budget", result.answer)
+        self.assertIn(f"₹{offered['plan']['total']:,}, within your ₹40,000 budget", result.answer)
+        self.assertIn(f"Saves ₹{offered['comparison']['saves']:,}", result.answer)
+
+    def test_agent_never_calls_a_smaller_trip_the_request(self):
+        """An unroutable request, too many travellers and a raised budget, all against the real gate."""
+        unroutable = self._agent_trip(("Jaipur", 2), ("Goa", 2))
+        result, _ = self._agent(unroutable, self._agent_trip(("Jaipur", 2)), text="Your trip is booked and fits.")
+        self.assertEqual((result.plan, result.original, result.status), (None, None, "needs_approval"))
+        self.assertNotIn("Trip as requested", result.answer)
+        self.assertNotIn("is booked", result.answer)
+        self.assertIn("could not be priced", result.answer)
+
+        # Fewer travellers is not a saving the agent may propose, so it is not priced.
+        six = self._agent_trip(("Jaipur", 2), travelers=6)
+        result, model = self._agent(six, self._agent_trip(("Jaipur", 2), travelers=4))
+        self.assertEqual((result.plan, result.original, result.proposals, result.status), (None, None, [], "failed"))
+        self.assertIn("travelers must be between 1 and 4", result.answer)
+        told = model.calls[-1]["messages"][2]["content"][0]["toolResult"]["content"][0]["json"]
+        self.assertIn("the user requires 6", told["error"])
+
+        tight = self._agent_trip(("Jaipur", 2), ("Mumbai", 2), budget=40000)
+        result, _ = self._agent(tight, self._agent_trip(("Jaipur", 2), ("Mumbai", 2), budget=90000))
+        self.assertEqual((result.plan["budget"], result.plan["fits_budget"]), (40000, False))
+        self.assertNotIn("90,000", result.answer)
+
+        result, _ = self._agent(unroutable)
+        self.assertEqual((result.status, result.plan), ("not_priced", None))
+
+    def test_agent_handles_a_city_visited_twice(self):
+        wanted = self._agent_trip(("Jaipur", 1), ("Udaipur", 1), ("Jaipur", 2), budget=200000)
+        swapped = self._agent_trip(("Jaipur", 2), ("Udaipur", 1), ("Jaipur", 1), budget=200000)
+        result, _ = self._agent(wanted, swapped)
+        self.assertEqual((result.status, len(result.plan["stays"])), ("within_budget", 3))
+        self.assertEqual([stay["nights"] for stay in result.plan["stays"]], [1, 1, 2])
+        changes = [change["field"] for change in result.proposals[0]["comparison"]["changes"]]
+        self.assertEqual(changes, ["nights_per_city"])
+        for stay in result.plan["stays"]:
+            self.assertIn(f"from {stay['check_in']} for {stay['nights']} night(s)", result.answer)
 
     def test_page_plans_india_trip_inside_budget(self):
         response = self.client.post(
