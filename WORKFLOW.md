@@ -196,6 +196,22 @@ Without `AMADEUS_CLIENT_ID` and `AMADEUS_CLIENT_SECRET`, the gate does not call 
 
 Bedrock uses the same audit. A failing draft is discarded and the template is saved instead. `narrative_source` on the itinerary is `template` or `bedrock`.
 
+## Agent tools
+
+The gate has three endpoints for a model that calls tools. Each takes one JSON object of at most 16 KB and rejects unknown fields.
+
+| Endpoint | Input | Returns |
+|---|---|---|
+| `POST /v1/tools/search_city` | `query` (2 to 80 characters), `limit` (1 to 10, default 5) | matching cities |
+| `POST /v1/tools/plan_trip` | the same trip as `/v1/plan` | the plan for exactly that trip |
+| `POST /v1/tools/check_budget` | the same trip as `/v1/plan` | total, amount over or remaining, and cost by category |
+
+Unlike `/v1/plan`, the tools never swap in a cheaper shape. An over-budget trip comes back with `fits_budget: false`, so the caller decides what to change.
+
+In `web/trips/agent/`, `tools.py` describes the tools to Bedrock and runs them, `model.py` calls the Converse API, and `fake.py` is a scripted model for tests. `run_agent()` in `loop.py` calls the model, runs every tool it asks for and sends the results back until it answers. It calls the model at most 8 times for one prompt, and raises `AgentError` if the model is still asking for tools then or sends a reply it cannot use. An unexpected exception in a tool is logged and reported to the model as an error result. `web/trips/test_agent_loop.py` covers this with the scripted model.
+
+The web app does not call the agent yet, and the agent's answer text does not go through the price audit.
+
 ## Health
 
 `GET http://127.0.0.1:8080/health` builds the default sample trip with flight search turned off. It reports `self_check: passed` and `self_check_total: 50540` only when that trip is still valid, inside ₹80,000, and totals ₹50,540. An Amadeus key cannot change that number, because the check does not call Amadeus. The same body counts plans, API failures, and the last request error.
@@ -246,7 +262,9 @@ Things worth clicking:
 | `web/trips/views.py` | Form, API, save |
 | `web/trips/gate.py` | HTTP call to the gate and the ready check |
 | `web/trips/narrative.py` | Template text and the price audit |
-| `web/trips/bedrock.py` | Optional Nova draft |
+| `web/trips/bedrock.py` | Converse API call and the optional Nova draft |
+| `web/trips/agent/` | Agent tools, models and the tool-calling loop |
+| `gate/internal/server/tools.go` | The three tool endpoints |
 | `web/trips/templates/trips/home.html` | The page |
 | `web/trips/models.py` | `Trip` and `Itinerary` |
 | `gate/cmd/gate/main.go` | Process entry, port 8080 |

@@ -13,7 +13,9 @@ from unittest import mock
 from django.conf import settings
 from django.test import Client, TestCase, override_settings
 
-from trips.bedrock import build_bedrock_body, extract_text
+from trips.agent.fake import FakeModel, answer, use_tools
+from trips.agent.loop import run_agent
+from trips.agent.tools import run_tool
 from trips.models import Itinerary, Trip
 from trips.narrative import audit, narrate
 from trips.templatetags.portage import gap, inr, share_of, stamp, total_nights
@@ -80,12 +82,6 @@ class NarrativeTests(TestCase):
         self.assertIn("The schedule checks failed.", text)
         self.assertTrue(audit(text, plan))
 
-    def test_nova_request_shape(self):
-        body = build_bedrock_body("amazon.nova-lite-v1:0", "system", "user")
-        self.assertEqual(body["messages"][0]["content"][0]["text"], "user")
-        text = extract_text("amazon.nova-lite-v1:0", {"output": {"message": {"content": [{"text": "hello"}]}}})
-        self.assertEqual(text, "hello")
-
 
 class PlannerFlowTests(TestCase):
     @classmethod
@@ -121,6 +117,46 @@ class PlannerFlowTests(TestCase):
         cls.proc.terminate()
         cls.proc.wait(timeout=5)
         super().tearDownClass()
+
+    def test_agent_tools_reach_the_gate(self):
+        trip = {
+            "origin": "DEL", "start_date": "2026-12-10", "travelers": 2, "budget": 40000,
+            "stops": [{"city": "JAI", "nights": 2}, {"city": "BOM", "nights": 2}],
+        }
+        priced = run_tool("plan_trip", trip)
+        self.assertFalse(priced.is_error, priced.content)
+        self.assertEqual((priced.plan["total"], priced.content["total"]), (50540, 50540))
+        self.assertFalse(priced.content["fits_budget"])
+        self.assertIn("Jaipur", narrate(priced.plan))
+        budget = run_tool("check_budget", trip)
+        self.assertEqual(budget.content["over_by"], 10540)
+        found = run_tool("search_city", {"query": "udai"})
+        self.assertEqual(found.content["results"][0]["label"], "Udaipur, Rajasthan")
+        rejected = run_tool("plan_trip", {**trip, "travelers": 9})
+        self.assertTrue(rejected.is_error)
+        self.assertEqual(rejected.content, {"error": "travelers must be between 1 and 4"})
+
+    def test_agent_keeps_the_booked_plan_and_passes_on_the_fare_notice(self):
+        def trip(second_city):
+            return {
+                "origin": "DEL", "start_date": "2026-12-10", "travelers": 2, "budget": 80000,
+                "stops": [{"city": "JAI", "nights": 2}, {"city": second_city, "nights": 2}],
+            }
+
+        # The sample inventory has a route through Mumbai and none from Jaipur to Goa.
+        model = FakeModel(
+            use_tools(("t1", "plan_trip", trip("BOM"))),
+            use_tools(("t2", "plan_trip", trip("GOI"))),
+            use_tools(("t3", "check_budget", trip("BOM"))),
+            answer("Done."),
+        )
+        result = run_agent("Plan it", model)
+        self.assertEqual((result.plan["booked"], result.plan["total"]), (True, 50540))
+        sent = [message["content"][0]["toolResult"]["content"][0]["json"] for message in model.calls[-1]["messages"][2::2]]
+        self.assertEqual([content["booked"] for content in sent], [True, False, True])
+        self.assertIn("not confirmed tickets", sent[0]["fare_notice"])
+        self.assertIn("nothing here is a confirmed fare", sent[1]["fare_notice"])
+        self.assertIn("not confirmed tickets", sent[2]["fare_notice"])
 
     def test_page_plans_india_trip_inside_budget(self):
         response = self.client.post(
