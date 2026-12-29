@@ -1,0 +1,18 @@
+# Used by gate/Dockerfile, which builds from gate/. Only what it compiles is sent.
+*
+!go.mod
+!go.sum
+!cmd
+!internal
+
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.sqlite*
+**/*.log
+**/*.tmp
+**/*.bak
+**/*.swp
+**/*.test
+**/.DS_Store

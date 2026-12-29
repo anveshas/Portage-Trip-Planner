@@ -83,7 +83,9 @@ class NarrativeTests(TestCase):
         self.assertTrue(audit(text, plan))
 
 
-class PlannerFlowTests(TestCase):
+class RunningGate:
+    """Builds the gate and serves it on port 18082 for one test class."""
+
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
@@ -118,6 +120,7 @@ class PlannerFlowTests(TestCase):
         cls.proc.wait(timeout=5)
         super().tearDownClass()
 
+class PlannerFlowTests(RunningGate, TestCase):
     def test_agent_tools_reach_the_gate(self):
         trip = {
             "origin": "DEL", "start_date": "2026-12-10", "travelers": 2, "budget": 40000,

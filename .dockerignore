@@ -1,12 +1,37 @@
-.git
-.github
-.venv
-.env
+# Used by ./Dockerfile and web/Dockerfile, which both build from the repository
+# root. Nothing is sent unless it is allowed here, so a new local file stays out.
+*
+!gate/go.mod
+!gate/go.sum
+!gate/cmd
+!gate/internal
+!web
+!start.sh
+
+# Never, even inside an allowed directory.
+**/.git
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/.aws
+**/*.sqlite*
+**/*.db
+**/*.db-*
+**/.venv
+**/venv
+**/node_modules
 **/__pycache__
 **/*.py[cod]
+**/.pytest_cache
+**/.mypy_cache
+**/.coverage
+**/htmlcov
+**/*.log
+**/*.tmp
+**/*.bak
+**/*.swp
+**/*.test
 **/.DS_Store
-web/db.sqlite3
 web/.gate-bin
 web/staticfiles
-k8s
-infra

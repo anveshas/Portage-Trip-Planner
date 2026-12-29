@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>Portage</title>
+  <link rel="icon" href="data:,">
   <style>
     :root {
       --bg: #f6f7f9;
@@ -415,6 +416,19 @@
       .card-body { padding: 12px 16px 16px; }
       .stay-grid { grid-template-columns: 1fr 1fr; }
     }
+    .check { display: flex; align-items: center; gap: 8px; margin-top: 16px; color: var(--text-2); font-size: 13px; }
+    .check input { width: 16px; height: 16px; flex: none; appearance: auto; -webkit-appearance: auto; }
+    .btn.secondary { margin-top: 10px; background: var(--surface-2); color: var(--text); border: 1px solid var(--border-strong); }
+    .btn.secondary:hover { background: var(--accent-soft); }
+    .btn.small { width: auto; height: 36px; margin-top: 0; padding: 0 16px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+    .report { white-space: pre-line; overflow-wrap: anywhere; }
+    .pending { display: grid; justify-items: center; gap: 6px; padding: 48px 24px; text-align: center; }
+    .pending-spinner { width: 28px; height: 28px; margin-bottom: 8px; border: 3px solid var(--accent); border-right-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite; }
+    .btn:disabled { opacity: 0.55; cursor: progress; transform: none; }
+    .btn.secondary:hover:disabled { background: var(--surface-2); }
+    .changes td:last-child { white-space: normal; }
+    .card-body details summary { justify-content: flex-start; padding: 10px 0 4px; }
     .hint { margin: 8px 0 0; color: var(--subtle); font-size: 12px; line-height: 1.45; }
     .stop-row .stop-remove { grid-column: 1 / -1; justify-self: end; margin-top: -4px; }
     .link-btn { padding: 2px 0; border: 0; background: none; color: var(--accent); font: 500 13px/1.4 var(--sans); cursor: pointer; }
@@ -451,6 +465,7 @@
     <aside class="planner card reveal" style="--i:1">
       <form method="post" id="plan-form">
         {% csrf_token %}
+        {% if agent_enabled %}<input type="hidden" name="submission_id" value="{{ submission_id }}">{% endif %}
         <h2>Trip details</h2>
         <p class="card-sub">Up to five cities, seven nights in total.</p>
 
@@ -518,11 +533,23 @@
           <span class="spinner" aria-hidden="true"></span>
           <span>Plan the trip</span>
         </button>
+        {% if agent_enabled %}
+        <label class="check">
+          <input type="checkbox" name="flexible_order" {% if flexible_order %}checked{% endif %}>
+          <span>The assistant may visit the cities in another order</span>
+        </label>
+        <button type="submit" class="btn secondary" id="agent-button" formaction="{% url 'agent-submit' %}" formnovalidate>
+          <span class="spinner" aria-hidden="true"></span>
+          <span>Plan with the assistant</span>
+        </button>
+        <p class="hint">The assistant looks for ways to fit your budget. It changes nothing without your approval, and books nothing.</p>
+        {% if agent_demo %}<p class="hint" id="demo-note">Demo mode: a scripted stand-in, not an AI model. It only tries dropping the last city or one night.</p>{% endif %}
+        {% endif %}
         <p class="form-foot">The budget is one total for the whole group.</p>
       </form>
     </aside>
 
-    <section class="stack">
+    <section class="stack" id="results">
       {% if error %}
         <div class="callout danger reveal" role="alert">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
@@ -530,7 +557,9 @@
         </div>
       {% endif %}
 
-      {% if trip %}
+      {% if agent %}
+        {% include "trips/agent_result.html" %}
+      {% elif trip %}
         {% with plan=trip.itinerary.plan %}
 
         <article class="card summary reveal" style="--i:2">
@@ -1021,18 +1050,25 @@
       });
       extraBox.parentNode.insertBefore(addButton, extraBox.nextSibling);
 
+      var loading = null;
+
       function idle() {
         clearTimeout(resetTimer);
-        button.classList.remove("is-loading");
-        button.removeAttribute("aria-busy");
+        if (!loading) return;
+        loading.classList.remove("is-loading");
+        loading.removeAttribute("aria-busy");
+        loading = null;
       }
 
       [origin, city1, nights1, city2, nights2].forEach(watch);
 
       // "submit" only fires once constraint validation has passed.
-      form.addEventListener("submit", function () {
-        button.classList.add("is-loading");
-        button.setAttribute("aria-busy", "true");
+      form.addEventListener("submit", function (event) {
+        // One submission at a time, whichever button started it.
+        if (loading) { event.preventDefault(); return; }
+        loading = event.submitter || button;
+        loading.classList.add("is-loading");
+        loading.setAttribute("aria-busy", "true");
         // If the user stops the request, no new page arrives; never leave the button stuck.
         resetTimer = setTimeout(idle, 30000);
       });
@@ -1040,6 +1076,78 @@
       // pageshow covers first load, restored form values, and the back/forward cache.
       window.addEventListener("pageshow", function () { idle(); validate(); });
       validate();
+    })();
+  </script>
+  <script>
+    // Waits for a queued agent run, then swaps in the result. The form is left
+    // alone, so nothing the visitor is typing is lost.
+    (function () {
+      var results = document.getElementById("results");
+      var agentButton = document.getElementById("agent-button");
+      var pending = document.getElementById("agent-pending");
+      if (!pending) return;
+      var url = pending.getAttribute("data-status");
+      var heading = document.getElementById("progress");
+      var elapsed = document.getElementById("elapsed");
+      var started = Date.now();
+      var delay = 1000;
+      var failures = 0;
+      if (agentButton) agentButton.disabled = true;
+      var clock = setInterval(function () {
+        elapsed.textContent = Math.round((Date.now() - started) / 1000) + " s";
+      }, 1000);
+
+      function finish() {
+        clearInterval(clock);
+        if (agentButton) agentButton.disabled = false;
+      }
+
+      function stopWaiting(message) {
+        finish();
+        heading.textContent = message;
+        var link = document.createElement("a");
+        link.href = window.location.href;
+        link.textContent = "Check again";
+        pending.appendChild(link);
+        pending.querySelector(".pending-spinner").hidden = true;
+      }
+
+      function show() {
+        return fetch(window.location.href, { headers: { Accept: "text/html" } })
+          .then(function (response) { return response.text(); })
+          .then(function (html) {
+            var next = new DOMParser().parseFromString(html, "text/html").getElementById("results");
+            if (!next) throw new Error("no results");
+            finish();
+            results.innerHTML = next.innerHTML;
+          });
+      }
+
+      function poll() {
+        fetch(url, { headers: { Accept: "application/json" } })
+          .then(function (response) {
+            if (response.status === 404 || response.status === 410) return { state: "gone" };
+            if (!response.ok) throw new Error(response.status);
+            return response.json();
+          })
+          .then(function (body) {
+            failures = 0;
+            if (body.state === "queued" || body.state === "running") {
+              heading.textContent = body.state === "queued" ? "Waiting for a free planner" : "Planning and pricing your trip";
+              delay = Math.min(delay * 1.4, 5000);
+              setTimeout(poll, delay);
+            } else {
+              return show();
+            }
+          })
+          .catch(function () {
+            failures += 1;
+            if (failures >= 5) stopWaiting("The connection was lost. Your request is still saved.");
+            else setTimeout(poll, 3000);
+          });
+      }
+
+      setTimeout(poll, delay);
     })();
   </script>
 </body>

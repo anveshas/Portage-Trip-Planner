@@ -211,7 +211,7 @@ Unlike `/v1/plan`, the tools never swap in a cheaper shape. An over-budget trip 
 
 In `web/trips/agent/`, `tools.py` describes the tools to Bedrock and runs them, `model.py` calls the Converse API, and `fake.py` is a scripted model for tests. `run_agent()` in `loop.py` calls the model, runs the tools it asks for and sends the results back until it answers. `ask_user` is handled in the loop and never reaches the gate. An unexpected exception in a tool is logged and reported to the model as an error result.
 
-The web app does not call the agent yet.
+The web app calls the agent as described under "The assistant in the web app".
 
 ## Requirements, replanning and the answer
 
@@ -245,6 +245,58 @@ Every plan, budget check and comparison from the gate is checked field by field 
 
 The gate already books the cheapest ride and hotel, so savings can only come from changing the trip itself. `web/trips/test_agent_loop.py`, `test_agent_replan.py` and `test_agent_safety.py` cover these rules with a scripted model.
 
+## The assistant in the web app
+
+It is off unless `AGENT_PROVIDER` is `bedrock` (calls Bedrock and costs money) or `demo` (a scripted stand-in with no AI model and no AWS account: when the trip is over budget it proposes dropping the last city, and one night less in the longest stay). When off, the page has no assistant button and submitting answers 503. `/api/v1/plan` and the "Plan the trip" button are unaffected and never call the agent.
+
+| Route | Does |
+|---|---|
+| `POST /agent/` | queue a run from the page's form, then redirect to it |
+| `GET /agent/<request_id>/` | show it: waiting, or the result |
+| `POST /agent/<request_id>/alternatives/<id>/` | `action=approve` or `reject` |
+| `POST /agent/<request_id>/retry/` | queue the same trip again |
+| `GET /api/v1/agent/csrf` | `{"csrf_token": ...}` and the CSRF cookie |
+| `POST /api/v1/agent/requests` | `{"requirements": {...}, "submission_id": "optional"}`, returns 202 |
+| `GET /api/v1/agent/requests/<request_id>/status` | `{"state": ..., "message": ...}`, for polling |
+| `GET /api/v1/agent/requests/<request_id>` | everything stored about it |
+| `POST /api/v1/agent/requests/<request_id>/alternatives/<id>` | `{"action": "approve"}` or `"reject"` |
+| `POST /api/v1/agent/requests/<request_id>/retry` | queue the same trip again |
+
+All POSTs need a CSRF token (header `X-CSRFToken` for JSON) and the session cookie. Bodies are limited to 8 KB.
+
+```json
+{"requirements": {"origin": "Delhi", "start_date": "2026-12-10", "travelers": 2, "budget": 40000,
+                  "stops": [{"city": "Jaipur", "nights": 2}, {"city": "Mumbai", "nights": 2}],
+                  "fixed_order": true}}
+```
+
+The full response has `request_id`, `state`, `message`, `can_retry`, `status`, `answer`, `requirements`, `missing`, `unsupported`, `original`, `plan`, `keeps_requirements`, `alternatives` (each with `id`, `plan`, `changes`, `saves`, `costs_more`, `state`), `decided`, `accepted` and `booking_confirmed`, which is always false. Plans carry no `booked` field. A request with something missing needs no run and returns 201, already completed. Errors are `{"error": "..."}` with 400, 404, 409, 410, 413, 429 or 503. A missing CSRF token is Django's own 403.
+
+### Running in the background
+
+A web request only writes a `queued` row. A separate process, `python manage.py run_agent_worker`, claims the oldest one with a conditional update, so two workers never run the same request, and runs up to 4 at a time. Without a worker nothing is planned.
+
+| `state` | Meaning |
+|---|---|
+| `queued` | waiting for a worker; after 60 seconds it becomes `failed` |
+| `running` | claimed by a worker, with a 90 second lease |
+| `completed` | a result is stored; its `status` says what was found |
+| `failed` | it did not run to the end; `message` says why |
+
+A run whose worker dies is marked `failed` when its lease ends, and a late result from it is discarded. Nothing is retried automatically, because a retry calls the model again. The page offers **Try this trip again** for a failed run, a result that could not be priced, and one the model did not finish.
+
+The page polls the status address, starting after 1 second and backing off to every 5, then swaps in the result without touching the form. The address of a run survives a refresh. Without JavaScript the page reloads every 5 seconds.
+
+**Requirements** come only from the submitted fields (`agent_input.py`). An absent field is asked for and no model is called; the visitor submits the whole trip again, with the form kept filled. An unreadable field is refused with 400. `fixed_order` is true unless the visitor ticks the box (or sends false), so by default no other city order is accepted without approval.
+
+**State** is one `AgentRequest` row per run, tied to the session key, holding what was asked and the public part of the result. It is the job queue, and a table rather than session data because two requests writing one session would both appear to succeed. A decision names an alternative by `id` only and is a conditional update on a version number, so of two competing decisions one gets 409. One alternative can be approved; repeating a decision changes nothing. Approval records a choice: it books nothing and does not reprice. A result can be seen and decided for 30 minutes.
+
+**Duplicates:** the database allows one `queued` or `running` request per session. Sending the same trip while it runs returns that request; a different trip gets 409. The page also sends a `submission_id`, so a form sent twice returns the first run even after it finished.
+
+**Limits:** 5 runs a minute per session, 30 a minute overall, and 20 waiting in the queue. No new model call starts after 30 seconds, gate tools are refused after 45, and each Bedrock call has a 3 second connect and 20 second read timeout with no retry. Rows are deleted after an hour.
+
+**Known limitation:** a city name shared by several places is not asked about. The planner picks one and the result shows its state, for example "Aurangabad, Maharashtra". Add the state to choose another.
+
 ## Health
 
 `GET http://127.0.0.1:8080/health` builds the default sample trip with flight search turned off. It reports `self_check: passed` and `self_check_total: 50540` only when that trip is still valid, inside ₹80,000, and totals ₹50,540. An Amadeus key cannot change that number, because the check does not call Amadeus. The same body counts plans, API failures, and the last request error.
@@ -253,32 +305,110 @@ The gate already books the cheapest ride and hotel, so savings can only come fro
 
 ## Run it on this machine
 
+There are two ways: everything in Docker, or each process by hand.
+
+### Install Docker on macOS
+
+Docker needs both an engine and the Compose plugin. Pick one:
+
+- **Docker Desktop** includes both: `brew install --cask docker-desktop`, then open the Docker app and wait until it says it is running.
+- **Colima**, without Docker Desktop. The `docker` command, Compose and Buildx are separate packages:
+
+  ```bash
+  brew install colima docker docker-compose docker-buildx
+  colima start
+  ```
+
+  Homebrew does not register the plugins. Add `"cliPluginsExtraDirs": ["/opt/homebrew/lib/docker/cli-plugins"]` to `~/.docker/config.json` (on an Intel Mac, `/usr/local/lib/docker/cli-plugins`).
+
+Check with `docker version` and `docker compose version`. If the second one is not a command, Compose is missing. The stack has been run on Colima with Compose 5.8.1. Docker Desktop and the Homebrew commands above have not been tried with this project.
+
+### Start and stop with Compose
+
 ```bash
-export PATH="/opt/homebrew/bin:$PATH"
-
-# terminal 1
-cd gate
-go run ./cmd/gate
-
-# terminal 2
-cd web
-../.venv/bin/python manage.py migrate
-../.venv/bin/python manage.py runserver 127.0.0.1:8000
+docker compose up --build -d --wait                       # assistant off
+AGENT_PROVIDER=demo docker compose up --build -d --wait   # assistant in demo mode
 ```
 
-Open http://127.0.0.1:8000. Leave the Amadeus fields empty unless you have test credentials. The template writer needs no AWS account.
-
-Checks:
+Open http://127.0.0.1:8000 (`WEB_PORT=8001` picks another port). This starts PostgreSQL, the gate, a one-off `migrate` job, the web server and the assistant's worker. Web and worker wait until the migrations have finished and the gate is healthy.
 
 ```bash
-curl -s http://127.0.0.1:8080/health
-curl -s http://127.0.0.1:8000/health/ready
+docker compose ps                 # state and health
+docker compose logs -f worker     # the worker's log (also: web, gate, db, migrate)
+docker compose run --rm migrate   # apply migrations again, after `docker compose build`
+docker compose stop               # stop, keeping the data
+docker compose down               # remove the containers; saved trips are lost
+```
 
-cd gate && go test ./...
+The database has no named volume, so after `down` the next `up` starts empty. `down -v` also deletes the old volume from disk.
+
+### The assistant: off, demo or Bedrock
+
+| `AGENT_PROVIDER` | What happens |
+| --- | --- |
+| unset or `off` (default) | no assistant button; its API answers 503 |
+| `demo` | a scripted stand-in: no AI model, no AWS account, no cost |
+| `bedrock` | calls Amazon Bedrock: needs AWS credentials and costs money |
+
+To switch, run `up -d` again with the value you want; leave it unset to turn the assistant off. Compose also reads a `.env` file beside `docker-compose.yml`, so check that one if the value is not what you expect.
+
+`bedrock` does not work in Compose as shipped: the file passes no AWS credentials to the containers, so every run fails. It has not been tried against real AWS.
+
+### Without Docker
+
+Needs Go 1.22 or later and Python 3.12 (`brew install go python@3.12`). Once:
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/pip install -r web/requirements.txt
+```
+
+Then, each in its own terminal from the repository root:
+
+```bash
+# terminal 1: the gate
+cd gate && go run ./cmd/gate
+
+# terminal 2: the web app (SQLite)
+cd web && ../.venv/bin/python manage.py migrate
+AGENT_PROVIDER=demo ../.venv/bin/python manage.py runserver 127.0.0.1:8000
+
+# terminal 3: the assistant's worker, only when the assistant is on
+cd web && AGENT_PROVIDER=demo ../.venv/bin/python manage.py run_agent_worker
+```
+
+Web and worker need the same `AGENT_PROVIDER` and the same database.
+
+### Other deployments
+
+Any deployment with the assistant on must run `python manage.py run_agent_worker` beside the web server, with the same settings and database. Without it every request fails after 60 seconds.
+
+- **Single container** (the root `Dockerfile`, for example on Render): `start.sh` starts the worker itself when `AGENT_PROVIDER` is `demo` or `bedrock`, and stops the container if the worker exits. `AGENT_WORKER_CONCURRENCY` (default 2) sets how many runs it takes at once. A host that kills the container soon after asking it to stop can cut off a run in hand; that run ends as `failed`.
+- **Kubernetes:** `k8s/portage.yaml` has no worker. Add a Deployment for it, using the web image and environment with the command `python manage.py run_agent_worker`, before turning the assistant on there.
+
+### Checks and tests
+
+```bash
+curl -s http://127.0.0.1:8000/health/ready   # web and gate
+curl -s http://127.0.0.1:8080/health         # gate, only when run without Docker
+
+cd gate && go test ./... && go vet ./... && cd ..
 cd web && ../.venv/bin/python manage.py test
 ```
 
-The Django tests compile their own gate and listen on port 18082. They do not use the gate you started on 8080.
+The Django tests compile their own gate, so they need Go, and listen on port 18082. They do not use the gate you started on 8080.
+
+With Docker only, from the repository root:
+
+```bash
+docker build -t portage-test - <<'EOF'
+FROM golang:1.23-bookworm AS go
+FROM python:3.12-slim
+COPY --from=go /usr/local/go /usr/local/go
+ENV PATH=/usr/local/go/bin:$PATH
+EOF
+docker run --rm -v "$PWD:/src:ro" portage-test sh -c 'cp -r /src /tmp/w && cd /tmp/w/gate && go test ./... && go vet ./... && pip install -q -r ../web/requirements.txt && cd ../web && python manage.py test'
+```
 
 Things worth clicking:
 
@@ -297,6 +427,7 @@ Things worth clicking:
 | `web/trips/narrative.py` | Template text and the price audit |
 | `web/trips/bedrock.py` | Converse API call and the optional Nova draft |
 | `web/trips/agent/` | Agent tools, models, the tool-calling loop and replanning |
+| `web/trips/agent_input.py`, `agent_service.py`, `agent_views.py` | The assistant's form and API, stored results and approvals |
 | `gate/internal/server/tools.go` | The four tool endpoints |
 | `web/trips/templates/trips/home.html` | The page |
 | `web/trips/models.py` | `Trip` and `Itinerary` |
@@ -313,7 +444,8 @@ Things worth clicking:
 | `gate/internal/places/` | Indian cities and towns: lookup, search, names, distance. Data and its licence notice (`NOTICE`) |
 | `gate/tools/placesgen/` | Rebuilds the place data from GeoNames and OurAirports files downloaded by hand |
 | `gate/internal/provider/amadeus.go` | Optional Amadeus test client |
-| `docker-compose.yml` | Postgres, gate, and web |
+| `docker-compose.yml` | Postgres, gate, migrations, web, and worker |
+| `Dockerfile`, `start.sh` | Everything in one container |
 | `k8s/portage.yaml` | Cluster manifest. It has not been applied. |
 
 Local Django uses SQLite. Docker Compose uses PostgreSQL.

@@ -5,7 +5,7 @@ from django.conf import settings
 from trips.narrative import MONEY, audit, narrate
 
 
-def converse(messages, system, tool_config=None, max_tokens=700):
+def converse(messages, system, tool_config=None, max_tokens=700, config=None):
     """One Bedrock Converse call. The request and response shapes are the same for every model."""
     import boto3
 
@@ -17,7 +17,8 @@ def converse(messages, system, tool_config=None, max_tokens=700):
     }
     if tool_config:
         request["toolConfig"] = tool_config
-    client = boto3.client("bedrock-runtime", region_name=settings.AWS_REGION)
+    options = {"config": config} if config else {}
+    client = boto3.client("bedrock-runtime", region_name=settings.AWS_REGION, **options)
     return client.converse(**request)
 
 

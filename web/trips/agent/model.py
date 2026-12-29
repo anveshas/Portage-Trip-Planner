@@ -8,5 +8,8 @@ from trips import bedrock
 
 
 class BedrockModel:
+    def __init__(self, config=None):
+        self._config = config  # botocore timeouts and retries
+
     def converse(self, messages, system, tool_config):
-        return bedrock.converse(messages, system, tool_config, max_tokens=2000)
+        return bedrock.converse(messages, system, tool_config, max_tokens=2000, config=self._config)

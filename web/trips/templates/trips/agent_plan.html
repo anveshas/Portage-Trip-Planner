@@ -1,0 +1,29 @@
+{% load portage %}
+{% if changes %}
+<div class="table-wrap">
+  <table class="changes">
+    <thead><tr><th>What changes</th><th>You asked</th><th>This plan</th></tr></thead>
+    <tbody>
+      {% for change in changes %}
+      <tr><td>{% if change.field == "start_date" %}Start date{% elif change.field == "nights_per_city" %}Nights per city{% elif change.field == "total_nights" %}Total nights{% elif change.field == "city_order" %}City order{% elif change.field == "destinations" %}Destinations{% elif change.field == "travelers" %}Travelers{% elif change.field == "origin" %}Starting city{% else %}Budget{% endif %}</td><td>{{ change.from }}</td><td>{{ change.to }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+<p class="note">Estimated total ₹{{ plan.total|inr }} for {{ plan.travelers }} traveler{{ plan.travelers|pluralize }}. {{ plan.route }}</p>
+<ul class="list">
+  {% for leg in plan.legs %}
+  <li><span class="grow">{{ leg.date }} · {{ leg.carrier }}, {{ leg.from_name }} to {{ leg.to_name }} <span class="muted">({{ leg.source }}, not booked)</span></span><span class="amount">₹{{ leg.total|inr }}</span></li>
+  {% endfor %}
+  {% for stay in plan.stays %}
+  <li><span class="grow">{{ stay.name }}, {{ stay.city_name }} · from {{ stay.check_in }}, {{ stay.nights }} night{{ stay.nights|pluralize }} <span class="muted">({{ stay.source }}, not booked)</span></span><span class="amount">₹{{ stay.room_total|inr }} before tax</span></li>
+  {% endfor %}
+</ul>
+{% if plan.costs %}
+<details>
+  <summary><span class="card-sub">Everything in the total</span></summary>
+  <ul class="list">{% for line in plan.costs %}<li><span class="grow">{{ line.label }}</span><span class="amount">₹{{ line.amount|inr }}</span></li>{% endfor %}</ul>
+</details>
+{% endif %}
+<p class="hint">{{ plan.fare_notice }}</p>
