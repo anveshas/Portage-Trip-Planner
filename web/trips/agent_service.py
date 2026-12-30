@@ -25,6 +25,7 @@ from trips.agent.fake import FakeModel, answer
 from trips.agent.loop import run_agent
 from trips.agent.model import BedrockModel
 from trips.agent.tools import run_tool
+from trips.knowledge import embeddings, store
 from trips.models import AgentRequest
 
 logger = logging.getLogger(__name__)
@@ -108,18 +109,22 @@ def _dedupe_key(submission_id, payload):
     """The same submission of the same trip, or "" when the caller sent no id."""
     if not submission_id:
         return ""
-    text = json.dumps([submission_id, payload["requirements"]], sort_keys=True)
+    text = json.dumps([submission_id, payload["requirements"], payload["interests"]], sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def submit(session_key, requirements, missing, form, submission_id=""):
+def _same_trip(record, payload):
+    return all(record.payload.get(key, "") == payload[key] for key in ("requirements", "interests"))
+
+
+def submit(session_key, requirements, missing, form, submission_id="", interests=""):
     """Queue a run and return its record. A repeated submission returns the first one.
 
     requirements comes from agent_input. With something missing there is nothing
     to run, so the engine's wording of what to ask is stored at once.
     """
     require_enabled()
-    payload = {"requirements": requirements, "missing": missing, "form": form}
+    payload = {"requirements": requirements, "missing": missing, "form": form, "interests": interests}
     dedupe_key = _dedupe_key(submission_id, payload)
     now = timezone.now()
     expire_stale()  # for everyone: abandoned runs must not fill the queue
@@ -131,7 +136,7 @@ def submit(session_key, requirements, missing, form, submission_id=""):
         mine.filter(dedupe_key=dedupe_key).update(dedupe_key="")
     active = mine.filter(state__in=ACTIVE).first()
     if active:
-        if active.payload.get("requirements") == requirements:
+        if _same_trip(active, payload):
             return active
         raise Conflict("Your previous trip is still being planned. Wait for it to finish.")
     recent = AgentRequest.objects.filter(created_at__gte=now - timedelta(minutes=1))
@@ -150,7 +155,7 @@ def submit(session_key, requirements, missing, form, submission_id=""):
             record.save(force_insert=True)
     except IntegrityError:  # another request got there between the checks and here
         other = (dedupe_key and mine.filter(dedupe_key=dedupe_key).first()) or mine.filter(state__in=ACTIVE).first()
-        if other and other.payload.get("requirements") == requirements:
+        if other and _same_trip(other, payload):
             return other
         raise Conflict("Your previous trip is still being planned. Wait for it to finish.") from None
     return record
@@ -162,7 +167,10 @@ def retry(session_key, request_id):
     if not retryable(record):
         raise Conflict("That trip does not need to be run again.")
     payload = record.payload
-    return submit(session_key, payload["requirements"], payload["missing"], payload["form"])
+    return submit(
+        session_key, payload["requirements"], payload["missing"], payload["form"],
+        interests=payload.get("interests", ""),
+    )
 
 
 def retryable(record):
@@ -210,15 +218,25 @@ def claim_next():
             return AgentRequest.objects.get(pk=pk)
 
 
-def run(record):
-    """Run a claimed record. The result is kept only if this claim still owns it."""
+def retriever(interests=""):
+    """How a run looks up destination notes."""
+    return lambda cities: store.retrieve(embeddings.make_embedder(), cities, interests)
+
+
+def run(record, model=None, retrieve=None):
+    """Run a claimed record. The result is kept only if this claim still owns it.
+
+    Returns the engine's result, or None if the run failed.
+    """
     payload = record.payload
+    result = None
     try:
         require_enabled()
         result = run_agent(
-            PROMPT, make_model(), run_tool=_timed_tools(settings.AGENT_DEADLINE_SECONDS + 15),
-            requirements=payload["requirements"],
+            PROMPT, model or make_model(), run_tool=_timed_tools(settings.AGENT_DEADLINE_SECONDS + 15),
+            requirements=payload["requirements"], retrieve=retrieve or retriever(payload.get("interests", "")),
         )
+        logger.info("agent run: %s, usage %s", result.status, result.usage)
         outcome = {"state": State.COMPLETED, "data": _stored(result, payload)}
     except Exception as exc:  # the type only: messages could carry trip details
         logger.error("agent run failed: %s", type(exc).__name__)
@@ -226,6 +244,7 @@ def run(record):
     kept = AgentRequest.objects.filter(pk=record.pk, state=State.RUNNING, claim=record.claim).update(**outcome)
     if not kept:
         logger.warning("an agent run finished after it had been given up")
+    return result
 
 
 # Reading and deciding.
@@ -261,6 +280,18 @@ def _priced(plan, budget):
     return public
 
 
+def _sources(retrieval):
+    """The notes shown with a result: quoted text and where it came from."""
+    if retrieval is None or retrieval.status == "off":
+        return None
+    return {
+        "status": retrieval.status,
+        "notes": [{key: value for key, value in note.items() if key != "score"} for note in retrieval.notes],
+        "without": retrieval.without,
+        "semantic": not retrieval.embedding_model.startswith("demo-"),
+    }
+
+
 def _stored(result, payload):
     requirements, missing = payload["requirements"], payload["missing"]
     budget = requirements.get("budget", 0)
@@ -268,6 +299,7 @@ def _stored(result, payload):
         "incomplete": bool(result.stopped),
         "status": result.status,
         "answer": result.answer,
+        "sources": _sources(result.retrieval),
         "requirements": None if missing else requirements,
         "missing": missing,
         "original": _priced(result.original, budget),
@@ -357,6 +389,7 @@ def view(record):
         return {
             **base, "status": None, "answer": "", "requirements": record.payload.get("requirements"),
             "missing": [], "unsupported": [], "original": None, "plan": None, "keeps_requirements": None,
+            "sources": None,
             "alternatives": [], "decided": False, "accepted": None,
         }
     alternatives = [
@@ -378,6 +411,7 @@ def view(record):
         **base,
         "status": data["status"],
         "answer": data["answer"],
+        "sources": data.get("sources"),
         "requirements": data.get("requirements"),
         "missing": [item for item in data["missing"] if not item.startswith("unsupported:")],
         "unsupported": [item.removeprefix("unsupported:") for item in data["missing"] if item.startswith("unsupported:")],

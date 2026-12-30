@@ -169,6 +169,7 @@ def render_page(request, form=None, error="", trip=None, agent=None, status=200,
             # Lets the server recognise a form that was sent twice.
             "submission_id": uuid.uuid4().hex,
             "flexible_order": posted.get("flexible_order") == "on",
+            "interests": posted.get("interests", ""),
         },
         status=status,
     )

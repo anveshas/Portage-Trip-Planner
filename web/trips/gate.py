@@ -46,3 +46,15 @@ def search_cities(query, limit=10):
     except urllib.error.HTTPError as exc:
         detail = json.loads(exc.read().decode() or "{}")
         raise RuntimeError(detail.get("error") or "the planner rejected the search") from exc
+
+
+def resolve_city(name):
+    """The planner's record for a typed city name, or None if it has no single answer."""
+    url = settings.GATE_URL.rstrip("/") + "/v1/cities/resolve?" + urllib.parse.urlencode({"name": name})
+    try:
+        with urllib.request.urlopen(url, timeout=3) as response:
+            return json.load(response)["place"]
+    except urllib.error.HTTPError as exc:
+        if exc.code in (400, 404):
+            return None
+        raise

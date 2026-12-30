@@ -35,3 +35,4 @@
 **/.DS_Store
 web/.gate-bin
 web/staticfiles
+**/eval_results

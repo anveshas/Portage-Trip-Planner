@@ -48,7 +48,8 @@ def _itinerary(plan):
 
 
 class Report:
-    def __init__(self, replanner, decision):
+    def __init__(self, replanner, decision, retrieval=None):
+        self.retrieval = retrieval
         self.replanner = replanner
         self.decision = decision
         self.lines = []
@@ -71,7 +72,30 @@ class Report:
             notice = outcome.plan.get("fare_notice") if isinstance(outcome.plan, dict) else None
             notices.append(notice if isinstance(notice, str) else "")
         self.lines += dict.fromkeys(notice for notice in notices if notice)
+        self._sources()
         return "\n".join(self.lines)
+
+    def _sources(self):
+        """Name what was quoted. The notes' own words are shown apart from this answer."""
+        found = self.retrieval
+        if found is None or found.status == "off":
+            return
+        if found.status == "unavailable":
+            self.lines.append("Destination notes could not be searched, so no destination advice is given.")
+            return
+        if found.status == "empty":
+            self.lines.append("The destination note index is empty, so no destination advice is given.")
+            return
+        if found.notes:
+            self.lines.append(
+                "Sources for the destination notes (quoted, not checked by Portage, not part of the price):"
+            )
+            self.lines += [
+                f"[{note['ref']}] {note['title']}, {note['heading']} ({note['license']}): {note['url']}"
+                for note in found.notes
+            ]
+        if found.without:
+            self.lines.append(f"No relevant destination notes for: {', '.join(found.without)}.")
 
     def _without_requirements(self, problems):
         missing = [p for p in problems if not p.startswith("unsupported:")]
@@ -153,6 +177,10 @@ class Report:
             self.lines.append(f"{replanner.uncompared} priced plan(s) could not be checked against your request and were not used.")
         if replanner.rejected:
             self.lines.append(f"{replanner.rejected} plan(s) failed validation and were not used.")
+        if replanner.outside:
+            self.lines.append(
+                f"{replanner.outside} trip(s) from another starting point or to cities you did not ask for were not used."
+            )
         failures = decision.unconfirmed or replanner.uncompared or replanner.rejected
         if decision.status == "over_budget" and not decision.offered and not failures:
             self.lines.append(

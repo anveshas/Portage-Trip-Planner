@@ -90,12 +90,13 @@ def api_csrf(request):
 @_api
 def api_submit(request):
     body = _body(request)
-    if not {"requirements"} <= set(body) <= {"requirements", "submission_id"}:
-        raise agent_input.InvalidInput('Send "requirements" and, optionally, "submission_id".')
+    if not {"requirements"} <= set(body) <= {"requirements", "submission_id", "interests"}:
+        raise agent_input.InvalidInput('Send "requirements" and, optionally, "submission_id" and "interests".')
     submission_id = _submission_id(body.get("submission_id", ""))
     requirements, missing = agent_input.from_data(body["requirements"])
+    interests = agent_input.interests(body.get("interests"))
     agent_service.require_enabled()
-    record = agent_service.submit(_start_session(request), requirements, missing, {}, submission_id)
+    record = agent_service.submit(_start_session(request), requirements, missing, {}, submission_id, interests)
     return _queued(record)
 
 
@@ -169,12 +170,16 @@ def page_submit(request):
     form = {}
     try:
         _check_size(request)
-        form = {key: value[:agent_input.MAX_CITY_TEXT] for key, value in request.POST.items()
+        form = {key: value[:agent_input.MAX_INTERESTS if key == "interests" else agent_input.MAX_CITY_TEXT]
+                for key, value in request.POST.items()
                 if key not in ("csrfmiddlewaretoken", "submission_id")}
         submission_id = _submission_id(request.POST.get("submission_id", ""))
         requirements, missing = agent_input.from_form(request.POST)
+        interests = agent_input.interests(request.POST.get("interests"))
         agent_service.require_enabled()
-        record = agent_service.submit(_start_session(request), requirements, missing, form, submission_id)
+        record = agent_service.submit(
+            _start_session(request), requirements, missing, form, submission_id, interests
+        )
     except (_TooLarge, *_ERRORS) as exc:
         return _page_error(request, exc, form=form)
     return redirect("agent-trip", request_id=record.pk)

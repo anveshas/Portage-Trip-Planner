@@ -73,6 +73,25 @@ func TestCompareNamesEveryChangedRequirement(t *testing.T) {
 	}
 }
 
+func TestCompareSaysWhetherACityWasAdded(t *testing.T) {
+	for name, test := range map[string]struct {
+		got  Result
+		adds bool
+	}{
+		"the same":           {pricedAs(jai(2), goi(2)), false},
+		"one dropped":        {pricedAs(jai(2)), false},
+		"reordered":          {pricedAs(goi(2), jai(2)), false},
+		"one swapped":        {pricedAs(jai(2), bom(2)), true},
+		"one extra":          {pricedAs(jai(2), goi(2), bom(1)), true},
+		"nothing asked kept": {pricedAs(bom(1)), true},
+	} {
+		comparison, err := Compare(wanted(), test.got, nil)
+		if err != nil || comparison.AddsDestinations != test.adds {
+			t.Errorf("%s: adds %v, err %v", name, comparison.AddsDestinations, err)
+		}
+	}
+}
+
 func TestCompareSeesNightsSwappedBetweenTwoVisits(t *testing.T) {
 	want := wanted()
 	want.Stops = []Stop{jai(1), goi(1), jai(3)}

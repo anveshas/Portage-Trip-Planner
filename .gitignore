@@ -11,3 +11,4 @@ web/staticfiles/
 dist/
 build/
 .DS_Store
+eval_results/

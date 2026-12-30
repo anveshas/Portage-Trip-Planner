@@ -12,6 +12,7 @@ from trips.agent.requirements import parse
 MAX_STOPS = 5
 MAX_NIGHTS = 7
 MAX_CITY_TEXT = 80
+MAX_INTERESTS = 200
 MAX_NUMBER = 10**9
 MAX_EXTRA_KEYS = 10
 MAX_KEY_TEXT = 40
@@ -76,6 +77,18 @@ def _extra(data, known):
     if len(extra) > MAX_EXTRA_KEYS or any(len(key) > MAX_KEY_TEXT or not key.isprintable() for key in extra):
         raise InvalidInput("The request has fields that are not understood.")
     return extra
+
+
+def interests(value):
+    """What the visitor wants to read about. It only picks destination notes, so it is not a requirement."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise InvalidInput("Interests must be text.")
+    value = " ".join(value.split())
+    if len(value) > MAX_INTERESTS:
+        raise InvalidInput(f"Interests must be {MAX_INTERESTS} characters or fewer.")
+    return value
 
 
 def from_data(data):

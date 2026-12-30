@@ -168,3 +168,13 @@ AGENT_QUEUE_LIMIT = 20  # runs waiting for a worker
 AGENT_TTL_SECONDS = 30 * 60  # how long a priced trip can still be approved
 AGENT_SESSION_LIMIT = 5  # runs per minute for one session
 AGENT_GLOBAL_LIMIT = 30  # runs per minute for everyone
+
+# Destination notes (trips/knowledge). "off", "demo" (word overlap, no AWS) or
+# "bedrock" (an embedding model, costs money). By default it follows the assistant.
+EMBEDDING_PROVIDER = os.environ.get("EMBEDDING_PROVIDER") or {"demo": "demo", "bedrock": "bedrock"}.get(
+    AGENT_PROVIDER, "off"
+)
+BEDROCK_EMBED_MODEL_ID = os.environ.get("BEDROCK_EMBED_MODEL_ID", "amazon.titan-embed-text-v2:0")
+EMBEDDING_DIMENSIONS = int(os.environ.get("EMBEDDING_DIMENSIONS", "1024"))
+# Notes less similar than this to the request are not used (bedrock only).
+RAG_MIN_SCORE = float(os.environ.get("RAG_MIN_SCORE", "0.2"))

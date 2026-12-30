@@ -7,6 +7,17 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: portage
+          POSTGRES_PASSWORD: portage
+          POSTGRES_DB: portage
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U portage" --health-interval 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -23,3 +34,9 @@ jobs:
         run: |
           pip install -r requirements.txt
           python manage.py test
+      - name: Destination note search on pgvector
+        working-directory: web
+        env:
+          DATABASE_URL: postgres://portage:portage@127.0.0.1:5432/portage
+          DJANGO_DEBUG: "1"
+        run: python manage.py test trips.test_knowledge

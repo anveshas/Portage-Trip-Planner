@@ -68,7 +68,7 @@ class FakeGate:
     def compare(self, requirements, plan, original):
         saves = max(original["total"] - plan["total"], 0) if original else 0
         return ToolResult({
-            "saves": saves, "costs_more": 0,
+            "saves": saves, "costs_more": 0, "adds_destinations": plan.get("adds", False),
             "changes": [{"field": field, "from": "a", "to": "b"} for field in plan["fake_changes"]],
         })
 
@@ -194,6 +194,23 @@ class AcceptanceTests(SimpleTestCase):
     def test_a_reorder_is_not_used_when_the_request_could_not_be_checked(self):
         result = run(FakeGate(FAILED, priced(38000, REORDER)))
         self.assertIsNone(result.plan)
+
+    def test_a_trip_to_places_not_asked_for_is_never_used_or_offered(self):
+        for changes, extra in ((["origin"], {}), (["destinations"], {"adds": True}),
+                               (["destinations", "nights_per_city"], {"adds": True})):
+            with self.subTest(changes):
+                result = run(FakeGate(priced(45000), priced(20000, changes, **extra)))
+                self.assertEqual((result.plan["total"], result.status, result.proposals), (45000, "over_budget", []))
+                self.assertIn("1 trip(s) from another starting point or to cities you did not ask for", result.answer)
+                self.assertNotIn("route 20000", result.answer)
+
+    def test_a_comparison_that_does_not_say_is_treated_as_outside(self):
+        def silent(requirements, plan, original):
+            changes = [{"field": "destinations", "from": "a", "to": "b"}] if original else []
+            return ToolResult({"changes": changes, "saves": 0, "costs_more": 0})
+
+        result = run(FakeGate(priced(45000), priced(20000)), compare=silent)
+        self.assertEqual(result.proposals, [])
 
     def test_nights_and_destinations_changed_together_are_both_reported(self):
         result = run(FakeGate(priced(45000), priced(30000, ["destinations", "nights_per_city"])))

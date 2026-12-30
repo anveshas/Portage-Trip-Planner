@@ -28,6 +28,9 @@ type Comparison struct {
 	Saves     int      `json:"saves"`
 	CostsMore int      `json:"costs_more"`
 	Changes   []Change `json:"changes"`
+	// AddsDestinations is true when the trip visits a city that was not asked
+	// for. Dropping one does not count.
+	AddsDestinations bool `json:"adds_destinations"`
 }
 
 // Compare lists every requirement a booked plan changes. City names in want are
@@ -82,6 +85,9 @@ func Compare(want Request, got Result, baseline *Result) (Comparison, error) {
 	if !slices.Equal(sorted(wantCities), sorted(haveCities)) {
 		add("destinations", cityText(want.Stops), cityText(have))
 	}
+	comparison.AddsDestinations = slices.ContainsFunc(haveCities, func(city string) bool {
+		return !slices.Contains(wantCities, city)
+	})
 	// Order is judged on the cities both trips visit, so it is reported even
 	// when the destinations changed too.
 	if !slices.Equal(shared(wantCities, haveCities), shared(haveCities, wantCities)) {

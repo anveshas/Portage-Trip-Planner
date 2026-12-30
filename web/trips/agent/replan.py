@@ -67,6 +67,7 @@ class Replanner:
         self.tool_calls = 0
         self.uncompared = 0
         self.rejected = 0
+        self.outside = 0  # trips from another origin or to cities not asked for
 
     # Pricing.
 
@@ -133,6 +134,10 @@ class Replanner:
         if compared.is_error or not gate_data.comparison(compared.content):
             self.uncompared += 1
             return {"comparison_error": "this plan could not be checked against the request, so it was not used"}
+        if gate_data.outside_request(compared.content):
+            self.outside += 1
+            return {"rejected": "this trip starts elsewhere or visits a city the user did not ask for, so it "
+                                "cannot be used; keep the origin and choose only from the requested cities"}
         candidate = Candidate(plan, arguments, compared.content)
         changed = {change["field"] for change in compared.content["changes"]}
         if not changed:

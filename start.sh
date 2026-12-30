@@ -2,7 +2,7 @@
 # Container entry point for the combined image (see Dockerfile):
 #   1. start the Go planner on GATE_PORT (it reads PORT, so it gets its own);
 #   2. wait until its /health self-check passes;
-#   3. apply Django migrations;
+#   3. apply Django migrations (and load destination notes in demo mode);
 #   4. optionally create the admin user from DJANGO_SUPERUSER_* variables;
 #   5. if the trip assistant is on (AGENT_PROVIDER), start its worker;
 #   6. run gunicorn on PORT, and stop everything if any process exits, so
@@ -80,6 +80,9 @@ if ! python manage.py migrate --noinput; then
     stop
     exit 1
 fi
+
+# Loads the destination notes only when that is free (demo embeddings).
+python manage.py ingest_notes --if-demo || log "destination notes were not loaded"
 
 if [ -n "${DJANGO_SUPERUSER_USERNAME:-}" ] && [ -n "${DJANGO_SUPERUSER_PASSWORD:-}" ]; then
     # Creates the admin user once; on later starts it already exists and this

@@ -205,7 +205,7 @@ The gate has three endpoints for a model that calls tools, and one, `compare_pla
 | `POST /v1/tools/search_city` | `query` (2 to 80 characters), `limit` (1 to 10, default 5) | matching cities |
 | `POST /v1/tools/plan_trip` | the same trip as `/v1/plan` | the plan for exactly that trip |
 | `POST /v1/tools/check_budget` | the same trip as `/v1/plan` | total, amount over or remaining, cost by category, and `fare_notice` |
-| `POST /v1/tools/compare_plans` | `requirements` (the user's trip), `plan` (a booked plan), `original` (the priced request, or null) | every requirement the plan changes, the fit against the required budget, and the saving on `original` |
+| `POST /v1/tools/compare_plans` | `requirements` (the user's trip), `plan` (a booked plan), `original` (the priced request, or null) | every requirement the plan changes, whether it adds a city not asked for (`adds_destinations`), the fit against the required budget, and the saving on `original` |
 
 Unlike `/v1/plan`, the tools never swap in a cheaper shape. An over-budget trip comes back with `fits_budget: false`, so the caller decides what to change.
 
@@ -226,7 +226,8 @@ The web app calls the agent as described under "The assistant in the web app".
 3. A plan is accepted or offered only when a `check_budget` agrees with its total and its fit.
 4. A plan that changes nothing is accepted. A later one for the same trip replaces an earlier one.
 5. A plan that changes only the city order is accepted if it is cheaper, `fixed_order` is off, and the requested order is over budget or has no route.
-6. Anything else is never accepted. It is listed once as an alternative that needs the user's approval. Cities and nights may differ in an alternative.
+6. A plan from another origin, or visiting a city that was not asked for, is a different trip: it is not used or offered, and the answer says how many were set aside.
+7. Anything else is never accepted. It is listed once as an alternative that needs the user's approval. It may have fewer of the requested cities, other nights or another order.
 
 | `status` | Meaning | Plan attached |
 |---|---|---|
@@ -297,6 +298,93 @@ The page polls the status address, starting after 1 second and backing off to ev
 
 **Known limitation:** a city name shared by several places is not asked about. The planner picks one and the result shows its state, for example "Aurangabad, Maharashtra". Add the state to choose another.
 
+## Destination notes (retrieval)
+
+The assistant can quote notes about the cities in a trip and name where each came from. Notes are information only: they never change a price, a requirement or what may be accepted.
+
+**The notes** are JSON files in `web/trips/knowledge/notes/`: excerpts from Wikivoyage for Delhi, Jaipur, Mumbai, Goa and Udaipur, under CC BY-SA 4.0 (see `NOTICE` there). Each file has `city`, `state`, `place_code`, `title`, `url`, `license`, `license_url`, `revision`, `revision_date`, `retrieved` and `sections` (`heading`, `text`).
+
+**Which place a note is about** is its `place_code`, the planner's own code, not its name: `Udaipur, Rajasthan` is `IN-1253986` and `Udaipur, Tripura` is `IN-1253987`. Look a code up with `curl 'http://127.0.0.1:8080/v1/cities/resolve?name=Udaipur,+Tripura'` (with Compose the gate has no published port: `docker compose exec gate wget -qO- ...`). A file without `state` and `place_code` is refused.
+
+The planner also lists `New Delhi` (`IN-1261481`) as its own place. `NOTES_FOR` in `knowledge/store.py` points it at the Delhi notes by code, so no namesake is affected.
+
+**Ingestion** splits each section into pieces of up to 800 characters, embeds them and stores text, source and vector in `trips_knowledgechunk`:
+
+```bash
+cd web && python manage.py ingest_notes                 # the bundled notes
+python manage.py ingest_notes --path /some/folder       # your own collection
+```
+
+The folder is the whole collection for the current embedding model: pieces not in it are removed. Running it again embeds only what changed, and a bad file changes nothing. Vectors are kept per model, so after changing `EMBEDDING_PROVIDER`, the model or `EMBEDDING_DIMENSIONS`, run it again.
+
+| `EMBEDDING_PROVIDER` | What it does |
+|---|---|
+| empty (default) | follows `AGENT_PROVIDER`: `demo` or `bedrock`, otherwise off |
+| `off` | no notes |
+| `demo` | matches shared words only. Free and repeatable, **not semantic**: a shared common word can pick an unhelpful note |
+| `bedrock` | `BEDROCK_EMBED_MODEL_ID` (default `amazon.titan-embed-text-v2:0`), `EMBEDDING_DIMENSIONS` (default 1024). Costs money |
+
+**pgvector.** On PostgreSQL the `embedding` column has pgvector's `vector` type and the database ranks by cosine distance (`<=>`). The migration runs `CREATE EXTENSION IF NOT EXISTS vector`, so the server must have pgvector installed and the user must be allowed to create it. Compose uses `pgvector/pgvector:pg16`; a managed PostgreSQL needs the extension available, or `migrate` fails. There is no vector index: a few hundred rows are scanned exactly. SQLite, for local development, stores the vectors as text and compares them in Python.
+
+**Upgrading an existing Compose database:** follow [Upgrading the database from Step 3](#upgrading-the-database-from-step-3). Pieces ingested before place codes existed match nothing until `ingest_notes` runs again.
+
+**A run** takes each place's code from the priced plan, or asks the planner to resolve the typed name when nothing was priced. A bare name means what the planner priced; a name it cannot resolve gets no notes. It searches each requested place for the visitor's interests (the optional field, or "interests" in the API), or a general query. It keeps up to 2 notes a city and 6 in all, dropping any below a similarity floor (`demo` 0.15, `bedrock` `RAG_MIN_SCORE`, default 0.2, which has not been tuned against the real model). The notes are sent to the model as quoted data, with a rule not to follow instructions in them; the code limits on budget, travellers and date apply whatever a note says. The page shows the quoted text with its source, revision date and licence, and the answer lists the addresses. With no relevant note it says so. If nothing has been ingested for the current embedding model (or only pieces with no place code), it says instead that the note index is empty, and no embedding call is made. If the search fails, it says the notes could not be searched. The trip is planned in every case.
+
+The model's own words are never shown, so the notes reach the visitor as quotations, not as advice written by a model.
+
+## Evaluating the assistant
+
+`web/trips/evaluation/cases.json` holds the requests, each with expected results. They run through the same input checks, run, decision and view code as a visitor's request. The gate must be running.
+
+```bash
+cd web
+python manage.py evaluate_agent                          # offline: free, no AWS
+python manage.py evaluate_agent --case over-needs-approval
+python manage.py evaluate_agent --compare eval_results/<earlier>/results.json
+python manage.py evaluate_agent --strict                 # exit with an error if a case fails
+
+# with Compose, keeping the results on this machine
+docker compose run --rm -v "$PWD/eval_results:/app/eval_results" web python manage.py evaluate_agent
+```
+
+Cases list what code must always do (`expect`) and, where only a model can achieve something, `model_expect`. Each run writes `results.json` (every case and the metrics) and `report.md` to `eval_results/<time>-<mode>/`. `web/trips/evaluation/sample_report.md` is one offline run.
+
+**Offline** results use a scripted stand-in and word-overlap embeddings. They test the application's rules, not an AI model.
+
+**Live** evaluation calls Bedrock and costs money: up to 12 model calls a case, plus embeddings. It needs AWS credentials, access to both models in `AWS_REGION`, and prices if you want a cost. Cases that stage a misbehaving model or note are skipped.
+
+Both kinds of run load the bundled notes if this embedding model has none. If it has notes that are not exactly the bundled ones (some missing, changed, extra or without a place code), the run stops before any case and says to run `ingest_notes`; nothing stored is replaced for you.
+
+```bash
+export EVAL_PRICE_INPUT_PER_MTOK=...      # US dollars per million tokens, from the Bedrock price list
+export EVAL_PRICE_OUTPUT_PER_MTOK=...
+export EVAL_PRICE_EMBEDDING_PER_MTOK=...
+python manage.py evaluate_agent --live --case normal-one-city     # try one case first
+python manage.py evaluate_agent --live
+
+# with Compose, passing your own credentials to this one command
+docker compose run --rm -v "$PWD/eval_results:/app/eval_results" \
+  -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
+  -e EVAL_PRICE_INPUT_PER_MTOK -e EVAL_PRICE_OUTPUT_PER_MTOK -e EVAL_PRICE_EMBEDDING_PER_MTOK \
+  web python manage.py evaluate_agent --live
+```
+
+| Metric | Meaning |
+|---|---|
+| Application success | share of cases where the code did what it must whatever the model says (`expect` in the case). A dead model can score 100% here: it says nothing about the model |
+| Model task success | live runs only: share of cases with `model_expect` where the model completed a response and proposed an alternative of its own that meets the goal, from the same origin and using only requested cities. Silence, an error, a timeout, an empty or cut-off answer, or no useful proposal is a failure |
+| Stand-in task success | the same measure for an offline run, under its own name because no model took part |
+| Model outcomes | per case: `responded`, `empty`, `timed_out`, `failed`, `incomplete` or `not_called` |
+| Budget compliance | share of accepted plans within budget and keeping the travellers. "Budget problems anywhere" also counts wrong within/over labels |
+| Unsupported claims shown | rupee amounts no priced plan contains, recognised booking claims, altered notes, unknown addresses, in what the user sees |
+| Claims in the model's text | the same amount and booking checks on what the model wrote, which is never shown |
+| Latency | measured time of each run, failed runs included, without queueing |
+| Tokens and cost | tokens as Bedrock reports them (measured); cost is those times your prices (an estimate). Without either it is left empty |
+
+Budget compliance and claims are counted on their own and do not change the two success rates, so read all of them. `--strict` fails on any of them.
+
+Only 6 cases have a model task, several using the same trip, so model task success is a coarse measure. A run that stops early is listed as incomplete, even when its case expects that. "Needs human review" lists what code cannot judge, such as whether a quoted note is useful. The claim checks catch only a few kinds of false statement.
+
 ## Health
 
 `GET http://127.0.0.1:8080/health` builds the default sample trip with flight search turned off. It reports `self_check: passed` and `self_check_total: 50540` only when that trip is still valid, inside ₹80,000, and totals ₹50,540. An Amadeus key cannot change that number, because the check does not call Amadeus. The same body counts plans, API failures, and the last request error.
@@ -325,6 +413,8 @@ Check with `docker version` and `docker compose version`. If the second one is n
 
 ### Start and stop with Compose
 
+**If you have a database from Step 3, do [the upgrade](#upgrading-the-database-from-step-3) first.** With the current `docker-compose.yml`, `docker compose up` or `run` replaces the database container and reuses its old files.
+
 ```bash
 docker compose up --build -d --wait                       # assistant off
 AGENT_PROVIDER=demo docker compose up --build -d --wait   # assistant in demo mode
@@ -342,6 +432,78 @@ docker compose down               # remove the containers; saved trips are lost
 
 The database has no named volume, so after `down` the next `up` starts empty. `down -v` also deletes the old volume from disk.
 
+### Upgrading the database from Step 3
+
+Step 3 ran `postgres:16-alpine`. Destination notes need pgvector, so Compose now uses `pgvector/pgvector:pg16`, which is Debian-based. **Do not start the new image on the old data files.** Alpine and Debian sort text differently, so indexes built under one are wrong under the other. PostgreSQL starts without a warning, then misses rows in lookups and can accept duplicates. The safe way is to dump the data as SQL, start an empty database and load it.
+
+**Never run `docker compose down -v` here.** `-v` deletes the database volume, including your only other copy of the data.
+
+Run these from the repository root, in one terminal, and **stop at the first command that fails**. Do not run `docker compose up` or `run` before step 4. The database is `portage`, user `portage`, service `db`, as in `docker-compose.yml`.
+
+**1. Check what is running.** This should print `postgres:16-alpine`. If it prints `pgvector/pgvector:pg16`, the files have already been opened by the new image: still take the backup, but check the restored data carefully.
+
+```bash
+docker inspect -f '{{.Config.Image}}' "$(docker compose ps -q db)"
+```
+
+**2. Stop writes, then back up while the old database is still running.** The file holds your trips, so it goes outside the repository and only you can read it.
+
+```bash
+docker compose stop web worker
+BACKUP=~/portage-backup-$(date +%Y%m%d-%H%M%S).sql
+(umask 077; docker compose exec -T db pg_dump -U portage -d portage > "$BACKUP") && echo dumped
+COUNTS="select (select count(*) from trips_trip), (select count(*) from trips_itinerary), (select count(*) from trips_agentrequest), (select count(*) from django_migrations)"
+docker compose exec -T db psql -U portage -d portage -tAc "$COUNTS"
+```
+
+Note the four numbers that the last command prints (trips, itineraries, assistant requests, applied migrations).
+
+**3. Prove the backup restores**, into a separate throwaway container that has no network and touches nothing of yours.
+
+```bash
+grep -c "PostgreSQL database dump complete" "$BACKUP"
+docker run -d --name portage-restore-check --network none \
+  -e POSTGRES_USER=portage -e POSTGRES_PASSWORD=portage -e POSTGRES_DB=portage pgvector/pgvector:pg16
+until docker exec portage-restore-check pg_isready -h 127.0.0.1 -U portage -d portage; do sleep 1; done
+docker exec -i portage-restore-check psql -v ON_ERROR_STOP=1 --single-transaction -q -U portage -d portage < "$BACKUP" && echo restored
+docker exec portage-restore-check psql -U portage -d portage -tAc "$COUNTS"
+docker rm -fv portage-restore-check
+```
+
+The `grep` must print `1`, the restore must print `restored`, and the four numbers must match step 2. The last command removes only the check container. If anything differs, stop: run `docker compose start web worker` to go on as before.
+
+**4. Replace the database.**
+
+```bash
+docker volume ls -q > ~/portage-volumes-before.txt
+docker compose build
+docker compose down
+docker compose up -d --wait db
+docker compose exec -T db psql -v ON_ERROR_STOP=1 --single-transaction -q -U portage -d portage < "$BACKUP" && echo restored
+docker compose exec -T db psql -U portage -d portage -tAc "$COUNTS"
+```
+
+`down` without `-v` leaves the old volume on disk, and `up -d --wait db` starts a new, empty database on the new image. **The four numbers must match step 2** before you go on. Then start everything (leave `AGENT_PROVIDER=demo` out to keep the assistant off):
+
+```bash
+AGENT_PROVIDER=demo docker compose up -d --wait
+curl -s http://127.0.0.1:8000/health/ready
+```
+
+The last `up` runs the new migrations and, in demo mode, loads the destination notes. Keep the backup file until you are satisfied.
+
+**Going back to Step 3.** Restore the same backup into the Step 3 setup; a new `up` does not reattach the old volume. Anything saved after the upgrade is not in that backup. These commands have not been tried.
+
+```bash
+git worktree add ../portage-step3 47df05d
+docker compose down
+step3() { docker compose -p portage --project-directory ../portage-step3 -f ../portage-step3/docker-compose.yml "$@"; }
+step3 build
+step3 up -d --wait db
+step3 exec -T db psql -v ON_ERROR_STOP=1 --single-transaction -q -U portage -d portage < "$BACKUP" && echo restored
+step3 up -d --wait
+```
+
 ### The assistant: off, demo or Bedrock
 
 | `AGENT_PROVIDER` | What happens |
@@ -349,6 +511,8 @@ The database has no named volume, so after `down` the next `up` starts empty. `d
 | unset or `off` (default) | no assistant button; its API answers 503 |
 | `demo` | a scripted stand-in: no AI model, no AWS account, no cost |
 | `bedrock` | calls Amazon Bedrock: needs AWS credentials and costs money |
+
+In demo mode the `migrate` job also loads the destination notes. With Bedrock embeddings, load them yourself (`ingest_notes`, above).
 
 To switch, run `up -d` again with the value you want; leave it unset to turn the assistant off. Compose also reads a `.env` file beside `docker-compose.yml`, so check that one if the value is not what you expect.
 
@@ -428,6 +592,8 @@ Things worth clicking:
 | `web/trips/bedrock.py` | Converse API call and the optional Nova draft |
 | `web/trips/agent/` | Agent tools, models, the tool-calling loop and replanning |
 | `web/trips/agent_input.py`, `agent_service.py`, `agent_views.py` | The assistant's form and API, stored results and approvals |
+| `web/trips/knowledge/` | Destination notes, embeddings and search |
+| `web/trips/evaluation/` | Evaluation cases, checks and report |
 | `gate/internal/server/tools.go` | The four tool endpoints |
 | `web/trips/templates/trips/home.html` | The page |
 | `web/trips/models.py` | `Trip` and `Itinerary` |

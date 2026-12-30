@@ -80,6 +80,19 @@ def comparison(data):
     )
 
 
+def outside_request(data):
+    """Whether a compared trip starts elsewhere or visits a city the user did not ask for.
+
+    Such a trip is a different holiday, not a version of this one. Fewer cities,
+    other nights or another order are versions of it. The gate judges the names;
+    if it does not say that nothing was added, the trip counts as outside.
+    """
+    if not comparison(data):
+        return True
+    changed = {change["field"] for change in data["changes"]}
+    return "origin" in changed or ("destinations" in changed and data.get("adds_destinations") is not False)
+
+
 # What the model sends.
 
 _TRIP = {"origin": _text, "start_date": _text, "travelers": _positive, "budget": _positive}
@@ -104,8 +117,8 @@ def refusal(arguments, requirements):
 
     Only fields that are present are judged; the gate rejects missing ones.
     Travellers and the start date are never ways to save money, so a trip that
-    changes them is not priced. Cities and nights may differ: those trips are
-    priced as alternatives. City spellings can only be matched by the gate.
+    changes them is not priced. City spellings can only be matched by the gate,
+    so the origin and cities are judged after pricing (see outside_request).
     """
     for key, test in _TRIP.items():
         if key in arguments and not test(arguments[key]):

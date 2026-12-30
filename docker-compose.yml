@@ -1,6 +1,7 @@
 services:
   db:
-    image: postgres:16-alpine
+    # PostgreSQL 16 with the pgvector extension, for destination notes.
+    image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: portage
       POSTGRES_PASSWORD: portage
@@ -43,7 +44,11 @@ services:
       # off, demo (no AWS) or bedrock (calls AWS and costs money)
       AGENT_PROVIDER: ${AGENT_PROVIDER:-off}
       AGENT_DEMO_DELAY: ${AGENT_DEMO_DELAY:-1}
-    command: python manage.py migrate
+      # Destination notes: empty follows AGENT_PROVIDER; or off, demo, bedrock.
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-}
+      BEDROCK_EMBED_MODEL_ID: ${BEDROCK_EMBED_MODEL_ID:-amazon.titan-embed-text-v2:0}
+    # --if-demo loads the notes only when embedding them costs nothing.
+    command: sh -c "python manage.py migrate && python manage.py ingest_notes --if-demo"
     depends_on:
       db:
         condition: service_healthy

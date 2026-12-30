@@ -2,6 +2,8 @@ import uuid
 
 from django.db import models
 
+from trips.knowledge.fields import VectorField
+
 
 class Trip(models.Model):
     # A code (DEL, IN-1253986) or a name as typed (Udaipur, Rajasthan).
@@ -68,4 +70,30 @@ class AgentRequest(models.Model):
                 condition=~models.Q(dedupe_key=""),
                 name="one_agent_run_per_submission",
             ),
+        ]
+
+
+class KnowledgeChunk(models.Model):
+    """One quoted piece of a destination note, with its source and embedding."""
+
+    city = models.CharField(max_length=80)
+    state = models.CharField(max_length=80, blank=True, default="")
+    # The Go planner's code for the place. Notes are found by this, never by name.
+    place_code = models.CharField(max_length=20, blank=True, default="", db_index=True)
+    heading = models.CharField(max_length=200)
+    text = models.TextField()
+    title = models.CharField(max_length=200)
+    url = models.URLField(max_length=500)
+    license = models.CharField(max_length=80)
+    license_url = models.URLField(max_length=500, blank=True, default="")
+    revision = models.CharField(max_length=40, blank=True, default="")
+    revision_date = models.CharField(max_length=10, blank=True, default="")
+    retrieved = models.CharField(max_length=10, blank=True, default="")
+    content_hash = models.CharField(max_length=64)
+    embedding_model = models.CharField(max_length=120)
+    embedding = VectorField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["embedding_model", "content_hash"], name="one_chunk_per_model_and_content")
         ]

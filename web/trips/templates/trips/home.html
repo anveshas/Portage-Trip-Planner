@@ -416,6 +416,10 @@
       .card-body { padding: 12px 16px 16px; }
       .stay-grid { grid-template-columns: 1fr 1fr; }
     }
+    .interests { display: grid; gap: 6px; margin-top: 16px; color: var(--text-2); font-size: 13px; }
+    .sources li { display: block; }
+    .sources blockquote { margin: 6px 0 0; white-space: pre-line; overflow-wrap: anywhere; color: var(--text-2); font-size: 13px; }
+    .sources a { overflow-wrap: anywhere; }
     .check { display: flex; align-items: center; gap: 8px; margin-top: 16px; color: var(--text-2); font-size: 13px; }
     .check input { width: 16px; height: 16px; flex: none; appearance: auto; -webkit-appearance: auto; }
     .btn.secondary { margin-top: 10px; background: var(--surface-2); color: var(--text); border: 1px solid var(--border-strong); }
@@ -534,6 +538,10 @@
           <span>Plan the trip</span>
         </button>
         {% if agent_enabled %}
+        <label class="interests">
+          <span>What would you like to read about? (optional)</span>
+          <input type="text" name="interests" id="interests" maxlength="200" value="{{ interests }}" placeholder="forts, street food, metro">
+        </label>
         <label class="check">
           <input type="checkbox" name="flexible_order" {% if flexible_order %}checked{% endif %}>
           <span>The assistant may visit the cities in another order</span>
@@ -1061,6 +1069,17 @@
       }
 
       [origin, city1, nights1, city2, nights2].forEach(watch);
+
+      // Enter would press the form's first button, the ordinary planner. In the
+      // interests box, which only the assistant reads, press the assistant's.
+      var interests = document.getElementById("interests");
+      if (interests && form.requestSubmit) {
+        interests.addEventListener("keydown", function (event) {
+          if (event.key !== "Enter" || event.isComposing) return;
+          event.preventDefault();
+          form.requestSubmit(document.getElementById("agent-button"));
+        });
+      }
 
       // "submit" only fires once constraint validation has passed.
       form.addEventListener("submit", function (event) {

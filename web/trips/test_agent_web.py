@@ -1,5 +1,6 @@
 """The agent's page and API: a scripted model, a real gate, no AWS."""
 
+import io
 import re
 import uuid
 from datetime import timedelta
@@ -15,7 +16,7 @@ from django.utils import timezone
 from trips import agent_input, agent_service
 from trips.agent.fake import FakeModel, answer, use_tools
 from trips.agent.tools import ToolResult
-from trips.models import AgentRequest, Trip
+from trips.models import AgentRequest, KnowledgeChunk, Trip
 from trips.tests import RunningGate
 
 API = "/api/v1/agent/requests"
@@ -637,3 +638,62 @@ class DemoModelTests(AgentWebCase):
 
 def _parsed(requirements):
     return agent_input.from_data(requirements)
+
+
+class SourcesOnThePageTests(AgentWebCase):
+    """Demo mode with the bundled notes: what the visitor is shown."""
+
+    def setUp(self):
+        with self.settings(EMBEDDING_PROVIDER="demo"):
+            call_command("ingest_notes", stdout=io.StringIO())
+        patcher = override_settings(AGENT_PROVIDER="demo", AGENT_DEMO_DELAY=0, EMBEDDING_PROVIDER="demo")
+        patcher.enable()
+        self.addCleanup(patcher.disable)
+
+    def test_the_api_returns_quoted_notes_with_their_sources(self):
+        body = self.queue(interests="forts and palaces")
+        work()
+        sources = self.fetch(body)["sources"]
+        self.assertEqual((sources["status"], sources["semantic"]), ("found", False))
+        for note in sources["notes"]:
+            self.assertTrue(KnowledgeChunk.objects.filter(text=note["text"], url=note["url"]).exists())
+            self.assertNotIn("score", note)
+
+    def test_the_page_shows_the_sources_and_keeps_the_interests(self):
+        location = self.client.post("/agent/", {**FORM, "interests": "forts and palaces"})["Location"]
+        work()
+        page = self.client.get(location)
+        for expected in ('id="sources"', "https://en.wikivoyage.org/wiki/Jaipur", "CC BY-SA 4.0",
+                         "not by meaning", 'value="forts and palaces"'):
+            self.assertContains(page, expected)
+
+    def test_the_page_says_when_the_index_is_empty(self):
+        KnowledgeChunk.objects.all().delete()
+        location = self.client.post("/agent/", {**FORM, "interests": "forts"})["Location"]
+        work()
+        page = self.client.get(location)
+        self.assertContains(page, "The destination note index is empty, so there is nothing to look up yet.")
+        self.assertNotContains(page, "No relevant notes")
+
+    def test_enter_in_the_interests_box_is_wired_to_the_assistant_button(self):
+        """Only the wiring: no JavaScript runs here."""
+        page = self.client.get("/").content.decode()
+        for expected in ('name="interests" id="interests"', 'id="agent-button"',
+                         'getElementById("interests")', 'event.key !== "Enter"',
+                         'form.requestSubmit(document.getElementById("agent-button"))'):
+            self.assertIn(expected, page)
+        first_button = page[page.index('<form method="post" id="plan-form">'):]
+        first_button = first_button[first_button.index('type="submit"'):][:80]
+        self.assertIn('id="plan-button"', first_button)  # Enter elsewhere still plans the ordinary way
+
+    def test_different_interests_are_a_different_run(self):
+        first = self.queue(interests="forts", submission_id="s")
+        self.queue(interests="food", submission_id="s", expect=409)
+        work()
+        self.assertNotEqual(
+            self.queue(interests="food", submission_id="s")["request_id"], first["request_id"]
+        )
+
+    def test_interests_are_validated(self):
+        for value in ("x" * 201, 5, ["forts"]):
+            self.queue(interests=value, expect=400)

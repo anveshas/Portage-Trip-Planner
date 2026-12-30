@@ -104,6 +104,37 @@
 </section>
 {% endfor %}
 
+{% if agent.sources %}
+<section class="card" id="sources">
+  <div class="card-head">
+    <h2 class="card-title">Destination notes and sources</h2>
+  </div>
+  <div class="card-body">
+    {% if agent.sources.status == "unavailable" %}
+    <p class="note">The notes could not be searched this time. Your prices are not affected.</p>
+    {% elif agent.sources.status == "empty" %}
+    <p class="note">The destination note index is empty, so there is nothing to look up yet. Your prices are not affected.</p>
+    {% elif agent.sources.status == "none" %}
+    <p class="note">No relevant notes were found for these cities, so no destination advice is given.</p>
+    {% else %}
+    <p class="hint">Quoted from the named source. Portage has not checked it, it may be out of date, and any price in it is not part of your estimate.{% if not agent.sources.semantic %} Demo search: notes are matched by shared words, not by meaning.{% endif %}</p>
+    <ol class="list sources">
+      {% for note in agent.sources.notes %}
+      <li>
+        <details{% if forloop.first %} open{% endif %}>
+          <summary><span>[{{ note.ref }}] {{ note.city }}{% if note.state and note.state != note.city %}, {{ note.state }}{% endif %}: {{ note.heading }}</span></summary>
+          <blockquote cite="{{ note.url }}">{{ note.text }}</blockquote>
+        </details>
+        <p class="hint">Source: <a href="{{ note.url }}" rel="noopener noreferrer" target="_blank">{{ note.title }}</a>{% if note.revision_date %}, revision of {{ note.revision_date }}{% endif %}, <a href="{{ note.license_url }}" rel="noopener noreferrer" target="_blank">{{ note.license }}</a></p>
+      </li>
+      {% endfor %}
+    </ol>
+    {% if agent.sources.without %}<p class="note">No relevant notes for: {{ agent.sources.without|join:", " }}.</p>{% endif %}
+    {% endif %}
+  </div>
+</section>
+{% endif %}
+
 {% if agent.answer %}
 <section class="card">
   <div class="card-head">
