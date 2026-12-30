@@ -1,161 +1,146 @@
+# Portage: Multi-City Trip Planner
 
-# Portage — Multi-City Trip Planner
+Portage plans multi-city trips in India around one budget for the whole group. It prices rides, hotels, meals and local travel, checks that the connections work, and shows cheaper options when the trip costs too much. An optional assistant searches for those options with a tool-calling model, and changes nothing without your approval.
 
-Portage is a travel-planning web application that builds multi-city itineraries around a group's budget. It compares options from its inventory, checks travel connections, estimates accommodation and daily expenses, and adjusts the itinerary when the original plan exceeds the budget.
+It is a planning prototype. **It books nothing.**
 
-The project uses **Go** for itinerary planning and cost calculations, **Django** for the web application and API, and **Amazon Bedrock** for the optional trip assistant.
+**Live demo:** https://portage-trip-planner.onrender.com/ (planner only; the assistant is switched off there)
 
-## Features
+## What it does
 
-- **Any city or town in India:** Type any of about 7,200 places with 1,000 people or more, in every state and union territory, including old names and other spellings (Bombay, Madras, Panjim). Up to five cities and seven nights per trip.
-- **Budget-aware planning:** Calculates transport, hotel rooms, hotel taxes, meals, local transport, and contingency for the entire group.
-- **Connection validation:** Checks departure and arrival times, transfer buffers, and overnight travel constraints.
-- **Alternative itineraries:** Evaluates shorter stays and reduced-city options when the requested trip exceeds the budget.
-- **Price transparency:** Tracks the source and status of quotes so sample prices aren't presented as confirmed bookings.
-- **Explanations written by code:** The itinerary summary is built from the validated plan, so no model can state a price or a booking.
-- **Automated tests:** Includes Go planner tests and Django application tests.
+- **Any city or town in India.** About 7,200 places with 1,000 people or more, including old names and other spellings (Bombay, Madras, Panjim). Up to five cities and seven nights.
+- **Budget-aware planning.** Transport, hotel rooms and tax, meals, local travel and an 8% contingency, for the whole group.
+- **Connection checks.** Departure and arrival times, transfer buffers and overnight travel.
+- **Honest price labels.** Every price is marked live, sample, estimated or calculated.
+- **Assistant with approval.** Proposes fewer nights, fewer cities or another order. You approve or reject.
+- **Destination notes.** Quotes Wikivoyage about your cities, with source and licence.
+- **Evaluation suite.** Checks the application's rules separately from the model's success.
 
-## How It Works
+## Architecture
 
-1. Django receives a trip request through the web interface or API.
-2. The Go planning service builds an itinerary, validates connections, and calculates the total cost.
-3. If the requested trip exceeds the budget, the planner evaluates alternatives using defined ranking rules.
-4. Django saves the resulting plan and generates an explanation.
-5. The explanation is a fixed template filled from the plan. No model writes it.
+```mermaid
+flowchart LR
+    B[Browser] --> W[Django web]
+    W -->|trip request| G[Go planner]
+    W -->|queued run| D[(PostgreSQL + pgvector)]
+    K[Agent worker] --> D
+    K -->|tool calls| G
+    K -->|Converse API| M[Amazon Bedrock or demo stand-in]
+```
 
-## Technology Stack
+| Part | Responsibility |
+| --- | --- |
+| Go planner (`gate/`) | All money, dates, hotel nights and connection checks |
+| Django (`web/`) | Forms, APIs, storage, the itinerary summary and the assistant's answers |
+| Agent worker | Runs assistant requests in the background |
+| Model | Chooses which tools to call. Its own words are never shown |
 
-- **Backend:** Python, Django, Go
-- **AI Integration:** Amazon Bedrock
-- **Database:** SQLite for local development, PostgreSQL with Docker Compose
-- **Infrastructure:** Docker, Docker Compose, Kubernetes
-- **Testing:** Go tests, Django tests
+## Design decisions
 
-## Getting Started
+- **The model is not trusted with facts.** Code prices the requested trip first, checks every plan the model tries against the user's requirements, and writes the answer. A model cannot raise the budget, change the date or drop a traveller.
+- **Changes need consent.** A trip with fewer nights or cities is only ever offered as an alternative.
+- **Runs are bounded.** At most 12 model calls, 3 `plan_trip` attempts and 20 tool calls, with time limits on each run.
+- **Runs are durable.** A web request only queues a row. A worker claims it with a lease, so a dead worker's run is marked failed instead of hanging.
+- **Notes are data.** Retrieved text is shown as quotations and cannot change a price or a rule.
+- **No model prose in the planner.** The itinerary summary is a template filled from the validated plan.
 
-### Prerequisites
+## Run it
 
-Install the following before running the application:
-
-- **Go 1.22 or later**
-- **Python 3.12**
-- **Git**
-
-### 1. Clone the Repository
+### With Docker
 
 ```bash
 git clone https://github.com/anveshas/Portage-Trip-Planner.git
 cd Portage-Trip-Planner
+AGENT_PROVIDER=demo docker compose up --build -d --wait
 ```
 
-### 2. Set Up the Python Environment
+Open http://127.0.0.1:8000. `demo` mode uses a scripted stand-in: no AI model, no AWS account, no cost. Leave `AGENT_PROVIDER` unset to turn the assistant off.
 
-From the project root, run:
+```bash
+docker compose stop   # stop and keep your data
+docker compose down   # remove the containers; saved trips are lost
+```
+
+The Compose file is for local use only: it has a development secret and accepts any host name. If you have a database from an earlier version that used `postgres:16-alpine`, [upgrade it first](WORKFLOW.md#upgrading-the-database-from-step-3).
+
+### Without Docker
+
+Needs Go 1.22 or later and Python 3.12.
 
 ```bash
 python3.12 -m venv .venv
-source .venv/bin/activate
-pip install -r web/requirements.txt
+.venv/bin/pip install -r web/requirements.txt
 ```
 
-### 3. Start the Go Planning Service
-
-Open a terminal in the project root and run:
+Then use three terminals, each starting in the repository root:
 
 ```bash
-cd gate
-go run ./cmd/gate
+# 1: the Go planner, on port 8080
+cd gate && go run ./cmd/gate
+
+# 2: the web app, on port 8000 (SQLite)
+cd web && ../.venv/bin/python manage.py migrate
+AGENT_PROVIDER=demo ../.venv/bin/python manage.py ingest_notes
+AGENT_PROVIDER=demo ../.venv/bin/python manage.py runserver 127.0.0.1:8000
+
+# 3: the assistant's worker
+cd web && AGENT_PROVIDER=demo ../.venv/bin/python manage.py run_agent_worker
 ```
 
-The Go service runs on port **8080** by default. Keep this terminal running.
+### Try this
 
-### 4. Start the Django Application
+Keep the default trip (Delhi, then Jaipur and Mumbai, two travellers), set the budget to ₹40,000 and choose **Plan with the assistant**. It reports that the trip as requested is over budget and offers smaller trips to approve or reject.
 
-Open a second terminal in the project root:
+## Test and evaluate
 
 ```bash
-source .venv/bin/activate
-cd web
-python manage.py migrate
-python manage.py runserver 127.0.0.1:8000
+cd gate && go test ./... && go vet ./... && cd ..
+cd web && ../.venv/bin/python manage.py test            # needs Go; uses port 18082
+./scripts/verify_image.sh                               # from the root; needs Docker
 ```
 
-### 5. Open the Application
-
-Visit the following URL in your browser:
-
-**http://127.0.0.1:8000**
-
-The default example plans a trip from **Delhi to Jaipur and then Mumbai** for two travelers, with a total budget of **₹80,000**.
-
-### 6. Check Service Health
-
-**Check the Go planning service:**
+With the Go planner running:
 
 ```bash
-curl -s http://127.0.0.1:8080/health
+cd web && ../.venv/bin/python manage.py evaluate_agent  # offline: free, no AWS
 ```
 
-**Check Django and its connection to the Go service:**
+The evaluation runs 37 cases and reports two things separately: whether the application followed its rules, and whether the model completed its task. A dead model can pass the first and cannot pass the second. See [a sample report](web/trips/evaluation/sample_report.md).
 
-```bash
-curl -s http://127.0.0.1:8000/health/ready
-```
+CI runs the Go and Django tests, the pgvector search tests and the container image check.
 
-## Running Tests
+## Deploying
 
-### Go Tests
+The root [`Dockerfile`](Dockerfile) runs the planner, the web app and (when the assistant is on) the worker in one container, for a host such as Render, with a managed PostgreSQL such as Neon. The database must offer the `vector` extension.
 
-From the project root:
+| Variable | Use |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL connection string |
+| `DJANGO_SECRET_KEY` | a private random value (required) |
+| `DJANGO_ALLOWED_HOSTS` | host names; Render's own host name is added automatically |
+| `DJANGO_HTTPS` | `1` behind a proxy that ends TLS |
+| `AGENT_PROVIDER` | `off` (default), `demo` or `bedrock` |
 
-```bash
-cd gate
-go test ./...
-```
+`bedrock` also needs AWS credentials and access to the models, and costs money. `k8s/portage.yaml` is a sketch that has never been applied and has no worker.
 
-### Django Tests
+## Optional integrations
 
-Open a separate terminal in the project root:
+- **Amadeus:** set `AMADEUS_CLIENT_ID` and `AMADEUS_CLIENT_SECRET` for test-environment flight quotes. These are not guaranteed commercial fares.
+- **Amazon Bedrock:** used only by the assistant (`AGENT_PROVIDER=bedrock`), for the model and for Titan embeddings.
 
-```bash
-source .venv/bin/activate
-cd web
-python manage.py test
-```
+## Limitations
 
-## Optional Integrations
-
-### Amadeus
-
-Without `AMADEUS_CLIENT_ID` and `AMADEUS_CLIENT_SECRET`, the planner uses sample transport inventory.
-
-When configured, Amadeus test-environment searches can provide flight quotes, but these are not guaranteed commercial fares.
-
-### Amazon Bedrock
-
-The planner and its explanation work without AWS credentials. Bedrock is used only by the trip assistant, which is off by default; see [`WORKFLOW.md`](WORKFLOW.md) before setting `AGENT_PROVIDER=bedrock`, as it costs money.
-
-## Data and Booking Limitations
-
-Portage is a **planning prototype, not a ticket-booking service**.
-
-- Built-in transport fares and hotel rates are sample data, and only cover Delhi, Jaipur, Mumbai and Goa.
-- Rides and hotels for every other place are **estimates** from distance and city size. An estimated bus, flight, departure time or hotel is not a real service, timetable, fare or room, and is always labelled `estimated`.
-- Amadeus integration uses test-environment searches, not guaranteed bookable fares.
-- Hotel prices remain sample data, even when flight search is enabled.
-- Train options are informational estimates and are not searched or booked.
-- The generated itinerary is a planning estimate, not a confirmed reservation.
+- **Bedrock has not been run for real.** The integration is covered by tests with fake and stubbed clients, so model quality, semantic retrieval, latency and cost are unmeasured.
+- Demo retrieval matches shared words and is not semantic. Notes cover only Delhi, Jaipur, Mumbai, Goa and Udaipur.
+- Sample fares and hotels cover only Delhi, Jaipur, Mumbai and Goa. Everywhere else is an **estimate** from distance and city size, not a real service, timetable or room.
+- Trains are informational estimates and are not searched or booked.
+- The `/api/v1/plan` rate limit is kept per web process, and behind a proxy all clients share it.
+- The planner form and API return an error page if the Go planner is unreachable.
 
 ## Data Attribution
 
 City and town data © [GeoNames](https://www.geonames.org/), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Airport locations from [OurAirports](https://ourairports.com/data/), public domain. See [`gate/internal/places/NOTICE`](gate/internal/places/NOTICE) for the files used, the changes made, and checksums.
 
-## Project Documentation
+## More documentation
 
-See [`WORKFLOW.md`](WORKFLOW.md) for more details about:
-
-- Architecture and request flow
-- Pricing and budget calculations
-- Connection validation and itinerary ranking
-- API examples and health checks
-- Testing and deployment with Docker or Kubernetes
+[`WORKFLOW.md`](WORKFLOW.md) covers pricing and ranking rules, the agent's acceptance rules, the APIs, retrieval, evaluation and operations.
