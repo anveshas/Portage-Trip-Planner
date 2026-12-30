@@ -110,7 +110,8 @@ def _database():
         # lock, and take it at the start of a transaction.
         return {
             "ENGINE": "django.db.backends.sqlite3",
-            "NAME": BASE_DIR / "db.sqlite3",
+            # The single-container image points this at a directory its user can write.
+            "NAME": Path(os.environ.get("SQLITE_PATH") or BASE_DIR / "db.sqlite3"),
             "OPTIONS": {"timeout": 20, "transaction_mode": "IMMEDIATE"},
         }
     parsed = urlparse(url)
@@ -153,13 +154,13 @@ if not DEBUG:
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 GATE_URL = os.environ.get("GATE_URL", "http://127.0.0.1:8080")
-MODEL_PROVIDER = os.environ.get("MODEL_PROVIDER", "template")
 BEDROCK_MODEL_ID = os.environ.get("BEDROCK_MODEL_ID", "amazon.nova-lite-v1:0")
 AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")
 
 # "bedrock" calls Bedrock, which costs money, so the assistant is off unless asked
 # for. "demo" is a scripted stand-in with no AI model and no AWS account.
 AGENT_PROVIDER = os.environ.get("AGENT_PROVIDER", "off")
+PLAN_API_LIMIT = 30  # POST /api/v1/plan calls per minute for one address
 AGENT_DEMO_DELAY = float(os.environ.get("AGENT_DEMO_DELAY", "1"))  # seconds per demo reply
 AGENT_DEADLINE_SECONDS = 30  # no new model call after this long
 AGENT_LEASE_SECONDS = 90  # a run still going after this is given up

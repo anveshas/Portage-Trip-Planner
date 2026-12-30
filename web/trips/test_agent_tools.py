@@ -8,7 +8,7 @@ from trips.agent import fake
 from trips.agent.loop import SYSTEM
 from trips.agent.model import BedrockModel
 from trips.agent.tools import TOOL_CONFIG, TOOL_NAMES, run_tool
-from trips.bedrock import narrate_with_bedrock, response_text
+from trips.bedrock import response_text
 
 
 def stubbed_client():
@@ -42,14 +42,6 @@ class ConverseTests(SimpleTestCase):
         make_client.assert_called_once_with("bedrock-runtime", region_name="ap-south-1")
         self.assertEqual(response_text(response), "hello")
         stubber.assert_no_pending_responses()
-
-    def test_narration_uses_converse_and_keeps_the_price_audit(self):
-        plan = {"budget": 100, "total": 90, "fits_budget": True, "valid": True, "route": "A → B → A"}
-        for reply, source in (("Total ₹90.", "bedrock"), ("Total ₹91.", "template")):
-            client, stubber = stubbed_client()
-            stubber.add_response("converse", converse_response(reply))
-            with stubber, mock.patch("boto3.client", return_value=client):
-                self.assertEqual(narrate_with_bedrock(plan)[1], source)
 
 
 class ToolDispatchTests(SimpleTestCase):

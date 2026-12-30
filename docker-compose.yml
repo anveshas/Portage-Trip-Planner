@@ -38,7 +38,6 @@ services:
       DJANGO_DEBUG: "0"
       DJANGO_SECRET_KEY: dev-compose-secret
       DJANGO_ALLOWED_HOSTS: "*"
-      MODEL_PROVIDER: template
       AWS_REGION: us-east-1
       BEDROCK_MODEL_ID: amazon.nova-lite-v1:0
       # off, demo (no AWS) or bedrock (calls AWS and costs money)

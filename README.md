@@ -3,7 +3,7 @@
 
 Portage is a travel-planning web application that builds multi-city itineraries around a group's budget. It compares options from its inventory, checks travel connections, estimates accommodation and daily expenses, and adjusts the itinerary when the original plan exceeds the budget.
 
-The project uses **Go** for itinerary planning and cost calculations, **Django** for the web application and API, and **Amazon Bedrock** for optional AI-generated trip explanations.
+The project uses **Go** for itinerary planning and cost calculations, **Django** for the web application and API, and **Amazon Bedrock** for the optional trip assistant.
 
 ## Features
 
@@ -12,7 +12,7 @@ The project uses **Go** for itinerary planning and cost calculations, **Django**
 - **Connection validation:** Checks departure and arrival times, transfer buffers, and overnight travel constraints.
 - **Alternative itineraries:** Evaluates shorter stays and reduced-city options when the requested trip exceeds the budget.
 - **Price transparency:** Tracks the source and status of quotes so sample prices aren't presented as confirmed bookings.
-- **AI-assisted explanations:** Optionally uses Amazon Bedrock to generate an itinerary summary, with a template fallback if the generated text fails price validation.
+- **Explanations written by code:** The itinerary summary is built from the validated plan, so no model can state a price or a booking.
 - **Automated tests:** Includes Go planner tests and Django application tests.
 
 ## How It Works
@@ -21,7 +21,7 @@ The project uses **Go** for itinerary planning and cost calculations, **Django**
 2. The Go planning service builds an itinerary, validates connections, and calculates the total cost.
 3. If the requested trip exceeds the budget, the planner evaluates alternatives using defined ranking rules.
 4. Django saves the resulting plan and generates an explanation.
-5. Amazon Bedrock can optionally generate the explanation. Without AWS configuration, Portage uses a template.
+5. The explanation is a fixed template filled from the plan. No model writes it.
 
 ## Technology Stack
 
@@ -133,13 +133,7 @@ When configured, Amadeus test-environment searches can provide flight quotes, bu
 
 ### Amazon Bedrock
 
-The template-based explanation works without AWS credentials.
-
-To enable Bedrock-generated explanations, configure the required AWS permissions and set:
-
-```bash
-export MODEL_PROVIDER=bedrock
-```
+The planner and its explanation work without AWS credentials. Bedrock is used only by the trip assistant, which is off by default; see [`WORKFLOW.md`](WORKFLOW.md) before setting `AGENT_PROVIDER=bedrock`, as it costs money.
 
 ## Data and Booking Limitations
 
