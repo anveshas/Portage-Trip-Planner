@@ -29,13 +29,15 @@ COPY start.sh /usr/local/bin/portage-start
 # build step, so the production checks in settings.py don't need secrets here.
 RUN chmod 0755 /usr/local/bin/portage-start \
     && DJANGO_DEBUG=1 python manage.py collectstatic --noinput \
-    && useradd --system --uid 10001 --no-create-home --home-dir /app portage
+    && useradd --system --uid 10001 --no-create-home --home-dir /app portage \
+    && mkdir /var/lib/portage && chown portage /var/lib/portage
 
 USER portage
 ENV PORT=8000 \
     GATE_PORT=8080 \
     GATE_URL=http://127.0.0.1:8080 \
-    DJANGO_DEBUG=0
+    DJANGO_DEBUG=0 \
+    SQLITE_PATH=/var/lib/portage/db.sqlite3
 # gunicorn 27 opens a control socket under $XDG_RUNTIME_DIR, else $HOME/.gunicorn;
 # HOME is /app, which the portage user can't write, so point it at /tmp.
 ENV XDG_RUNTIME_DIR=/tmp

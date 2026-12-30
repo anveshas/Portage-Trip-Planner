@@ -17,7 +17,7 @@ from trips import agent_input, agent_service
 from trips.agent.fake import FakeModel, answer, use_tools
 from trips.agent.tools import ToolResult
 from trips.models import AgentRequest, KnowledgeChunk, Trip
-from trips.tests import RunningGate
+from trips.tests import FrozenToday, RunningGate
 
 API = "/api/v1/agent/requests"
 
@@ -53,10 +53,11 @@ def scripted(*attempts, text="Your seats are booked and confirmed."):
 
 
 @override_settings(AGENT_PROVIDER="bedrock", AGENT_SESSION_LIMIT=100, AGENT_GLOBAL_LIMIT=1000)
-class AgentWebCase(RunningGate, TestCase):
+class AgentWebCase(FrozenToday, RunningGate, TestCase):
     attempts = (JAIPUR_ONLY,)
 
     def setUp(self):
+        super().setUp()
         patcher = mock.patch("trips.agent_service.make_model", side_effect=scripted(*self.attempts))
         self.make_model = patcher.start()
         self.addCleanup(patcher.stop)
@@ -619,7 +620,7 @@ class DemoModelTests(AgentWebCase):
     """AGENT_PROVIDER=demo: usable with no AWS account, and no way past the engine."""
 
     def setUp(self):
-        pass
+        FrozenToday.setUp(self)  # the real demo model, not the scripted one
 
     def test_proposes_smaller_trips_that_need_approval(self):
         with self.settings(AGENT_PROVIDER="demo", AGENT_DEMO_DELAY=0), mock.patch("boto3.client") as aws:
@@ -644,6 +645,7 @@ class SourcesOnThePageTests(AgentWebCase):
     """Demo mode with the bundled notes: what the visitor is shown."""
 
     def setUp(self):
+        FrozenToday.setUp(self)
         with self.settings(EMBEDDING_PROVIDER="demo"):
             call_command("ingest_notes", stdout=io.StringIO())
         patcher = override_settings(AGENT_PROVIDER="demo", AGENT_DEMO_DELAY=0, EMBEDDING_PROVIDER="demo")

@@ -81,8 +81,6 @@ spec:
           env:
             - name: GATE_URL
               value: http://gate:8080
-            - name: MODEL_PROVIDER
-              value: bedrock
             - name: BEDROCK_MODEL_ID
               value: amazon.nova-lite-v1:0
             - name: AWS_REGION

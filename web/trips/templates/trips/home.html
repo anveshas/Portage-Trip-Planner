@@ -482,7 +482,7 @@
             </label>
             <label>
               <span class="label">Leave on</span>
-              <input type="date" name="start_date" value="{{ form.start_date }}" required>
+              <input type="date" name="start_date" value="{{ form.start_date }}" min="{{ today }}" required>
             </label>
           </div>
         </fieldset>
@@ -668,7 +668,7 @@
         <section class="card reveal" style="--i:4">
           <div class="card-head">
             <h2 class="card-title">Itinerary</h2>
-            <span class="card-sub">{% if trip.itinerary.narrative_source == "bedrock" %}Drafted by Bedrock, price-checked{% else %}Written from the plan{% endif %}</span>
+            <span class="card-sub">Written from the plan</span>
           </div>
           <div class="card-body"><p class="narrative" id="narrative">{{ trip.itinerary.narrative }}</p></div>
         </section>

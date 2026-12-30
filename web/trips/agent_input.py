@@ -7,6 +7,7 @@ is that the city order is fixed, so no reorder happens without the user's say.
 
 from datetime import date
 
+from trips import dates
 from trips.agent.requirements import parse
 
 MAX_STOPS = 5
@@ -51,6 +52,13 @@ def _date(value):
     except (TypeError, ValueError):
         pass
     raise InvalidInput("The start date must be a real date written YYYY-MM-DD.")
+
+
+def refuse_past(requirements):
+    """For new requests from visitors. A stored or evaluated trip keeps the date it has."""
+    start = requirements.get("start_date")
+    if start and date.fromisoformat(start) < dates.today():
+        raise InvalidInput(dates.PAST)
 
 
 def _stops(value):

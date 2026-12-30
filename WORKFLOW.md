@@ -20,13 +20,13 @@ Any other city or town in India with at least 1,000 people can be typed by name,
 ## What happens when you click Plan the trip
 
 1. The browser posts the form to `POST /` in `web/trips/views.py`.
-2. Django checks the form: at least one city, at most five, total nights from 1 to 7, a real date, city text of 80 characters or fewer. Without JavaScript the page has fields for two cities; the page script adds `stop3` to `stop5`.
+2. Django checks the form: at least one city, at most five, total nights from 1 to 7, a real date that is today or later in India (IST), whole numbers, city text of 80 characters or fewer. Without JavaScript the page has fields for two cities; the page script adds `stop3` to `stop5`.
 3. Django posts JSON to `GATE_URL/v1/plan`. The default URL is `http://127.0.0.1:8080/v1/plan`.
 4. The gate checks the request again, builds the trip, and returns one plan.
-5. Django writes the narrative from that plan. With `MODEL_PROVIDER=template`, the text is a fixed template. With `bedrock`, Amazon Nova drafts it, and a price audit rejects the draft if it cites a rupee the plan does not contain.
+5. Django writes the narrative from that plan with a fixed template. No model writes or edits it.
 6. Django saves a `Trip` and an `Itinerary` (the plan JSON plus the narrative) and renders the page.
 
-`POST /api/v1/plan` does the same work and returns JSON: `trip_id`, `narrative`, `plan`, and `report`.
+`POST /api/v1/plan` does the same work and returns JSON: `trip_id`, `narrative`, `plan`, and `report`. It needs no sign-in or CSRF token, so it takes only `Content-Type: application/json` (else 415), at most 8 KB (else 413), and 30 calls a minute from one address (else 429 with `Retry-After`). The count is kept in each web process's memory: with two processes an address can get up to twice that, a restart clears it, and behind a proxy all clients share one address. The page's own form is not counted.
 
 `GET /api/v1/cities?q=udai` returns up to 10 matching places for the city fields (`code`, `name`, `label`, `state`, `state_kind`, `population`, `airport`, `matched`) and the data attribution. Django passes the search to the gate's `GET /v1/cities`. The gate also answers `GET /v1/cities/resolve?name=` with one place or the reason there is none.
 
@@ -194,7 +194,7 @@ Without `AMADEUS_CLIENT_ID` and `AMADEUS_CLIENT_SECRET`, the gate does not call 
 
 `web/trips/narrative.py` builds the paragraph from the route, the legs, the hotels, meals, local transport, contingency, the train note, and whether the total fits. `audit` scans every `₹` amount in that text. If a number is not already on the plan, the budget, the rules, a reduction, or a recovery suggestion, the narrative is rejected.
 
-Bedrock uses the same audit. A failing draft is discarded and the template is saved instead. `narrative_source` on the itinerary is `template` or `bedrock`.
+The page and the API show only this template. The classic planner calls no model, so a Bedrock outage cannot affect it; `narrative_source` is always `template` for new trips.
 
 ## Agent tools
 
@@ -547,7 +547,7 @@ Web and worker need the same `AGENT_PROVIDER` and the same database.
 
 Any deployment with the assistant on must run `python manage.py run_agent_worker` beside the web server, with the same settings and database. Without it every request fails after 60 seconds.
 
-- **Single container** (the root `Dockerfile`, for example on Render): `start.sh` starts the worker itself when `AGENT_PROVIDER` is `demo` or `bedrock`, and stops the container if the worker exits. `AGENT_WORKER_CONCURRENCY` (default 2) sets how many runs it takes at once. A host that kills the container soon after asking it to stop can cut off a run in hand; that run ends as `failed`.
+- **Single container** (the root `Dockerfile`, for example on Render; check it with `scripts/verify_image.sh`). With `DJANGO_ALLOW_SQLITE=1` the database is `/var/lib/portage/db.sqlite3` and is lost with the container. In this image `start.sh` starts the worker itself when `AGENT_PROVIDER` is `demo` or `bedrock`, and stops the container if the worker exits. `AGENT_WORKER_CONCURRENCY` (default 2) sets how many runs it takes at once. A host that kills the container soon after asking it to stop can cut off a run in hand; that run ends as `failed`.
 - **Kubernetes:** `k8s/portage.yaml` has no worker. Add a Deployment for it, using the web image and environment with the command `python manage.py run_agent_worker`, before turning the assistant on there.
 
 ### Checks and tests

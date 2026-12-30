@@ -40,3 +40,9 @@ jobs:
           DATABASE_URL: postgres://portage:portage@127.0.0.1:5432/portage
           DJANGO_DEBUG: "1"
         run: python manage.py test trips.test_knowledge
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Single-container image on SQLite and PostgreSQL
+        run: ./scripts/verify_image.sh

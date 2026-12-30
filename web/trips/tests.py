@@ -7,10 +7,12 @@ import subprocess
 import sys
 import time
 import urllib.request
+from datetime import date
 from pathlib import Path
 from unittest import mock
 
 from django.conf import settings
+from django.core.cache import cache
 from django.test import Client, TestCase, override_settings
 
 from trips.agent.fake import FakeModel, answer, use_tools
@@ -19,6 +21,20 @@ from trips.agent.tools import run_tool
 from trips.models import Itinerary, Trip
 from trips.narrative import audit, narrate
 from trips.templatetags.portage import gap, inr, share_of, stamp, total_nights
+
+
+# The golden trips leave on 2026-12-10. Classes that post that date through the
+# web layer fix "today" before it, so they do not expire with the calendar.
+GOLDEN_TODAY = date(2026, 12, 1)
+
+
+class FrozenToday:
+    def setUp(self):
+        patcher = mock.patch("trips.dates.today", return_value=GOLDEN_TODAY)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        cache.clear()  # the API's request count
+        super().setUp()
 
 
 class NarrativeTests(TestCase):
@@ -120,7 +136,7 @@ class RunningGate:
         cls.proc.wait(timeout=5)
         super().tearDownClass()
 
-class PlannerFlowTests(RunningGate, TestCase):
+class PlannerFlowTests(FrozenToday, RunningGate, TestCase):
     def test_agent_tools_reach_the_gate(self):
         trip = {
             "origin": "DEL", "start_date": "2026-12-10", "travelers": 2, "budget": 40000,
@@ -525,7 +541,7 @@ class TemplateFilterTests(TestCase):
         self.assertEqual(stamp(None), "")
 
 
-class PageRegressionTests(TestCase):
+class PageRegressionTests(FrozenToday, TestCase):
     """The browser form at / with the gate call mocked."""
 
     def post(self, plan, data=None):
@@ -706,7 +722,7 @@ class PageRegressionTests(TestCase):
         self.assertNotContains(error, "<b>boom</b>")
 
 
-class PlanApiRegressionTests(TestCase):
+class PlanApiRegressionTests(FrozenToday, TestCase):
     """POST /api/v1/plan with the gate call mocked."""
 
     BODY = {"origin": "DEL", "start_date": "2026-12-10", "travelers": 2, "budget": 80000,
@@ -880,7 +896,7 @@ class ProductionSettingsTests(TestCase):
 
 
 @override_settings(ALLOWED_HOSTS=["portage.example.com"])
-class HttpsProxyCsrfTests(TestCase):
+class HttpsProxyCsrfTests(FrozenToday, TestCase):
     """The browser form behind a proxy that ends TLS (like Render) and forwards plain HTTP."""
 
     def submit(self, origins=()):
@@ -994,7 +1010,7 @@ class CitySearchProxyTests(TestCase):
         self.assertEqual(self.client.post("/api/v1/cities", {"q": "goa"}).status_code, 405)
 
 
-class CityFormTests(TestCase):
+class CityFormTests(FrozenToday, TestCase):
     """The form takes typed names, keeps working without JavaScript, and allows up to five cities."""
 
     def test_page_offers_typed_cities_suggestions_and_attribution(self):
@@ -1072,7 +1088,7 @@ class CityFormTests(TestCase):
         gate.assert_not_called()
 
 
-class IndiaCitiesLiveTests(TestCase):
+class IndiaCitiesLiveTests(FrozenToday, TestCase):
     """The real gate, built from source, prices any Indian city and labels every estimate."""
 
     PORT = 18083
@@ -1110,9 +1126,9 @@ class IndiaCitiesLiveTests(TestCase):
         super().tearDownClass()
 
     def test_default_form_by_name_is_still_50540(self):
-        from trips.views import DEFAULTS
+        from trips.views import defaults
 
-        response = self.client.post("/", DEFAULTS)
+        response = self.client.post("/", defaults())
         self.assertContains(response, "₹50,540")
         self.assertContains(response, "Station Inn")
         self.assertEqual(Itinerary.objects.get().plan["total"], 50540)
@@ -1189,7 +1205,7 @@ class IndiaCitiesLiveTests(TestCase):
         self.assertEqual(plan["stays"][1]["name"], "Illustrative hotel estimate in Gangtok")
 
 
-class RoundTripTests(TestCase):
+class RoundTripTests(FrozenToday, TestCase):
     """A round trip lists only the places stayed in; the gate adds the ride home."""
 
     def test_one_city_round_trip_posts_one_stop(self):

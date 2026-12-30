@@ -94,6 +94,7 @@ def api_submit(request):
         raise agent_input.InvalidInput('Send "requirements" and, optionally, "submission_id" and "interests".')
     submission_id = _submission_id(body.get("submission_id", ""))
     requirements, missing = agent_input.from_data(body["requirements"])
+    agent_input.refuse_past(requirements)
     interests = agent_input.interests(body.get("interests"))
     agent_service.require_enabled()
     record = agent_service.submit(_start_session(request), requirements, missing, {}, submission_id, interests)
@@ -175,6 +176,7 @@ def page_submit(request):
                 if key not in ("csrfmiddlewaretoken", "submission_id")}
         submission_id = _submission_id(request.POST.get("submission_id", ""))
         requirements, missing = agent_input.from_form(request.POST)
+        agent_input.refuse_past(requirements)
         interests = agent_input.interests(request.POST.get("interests"))
         agent_service.require_enabled()
         record = agent_service.submit(

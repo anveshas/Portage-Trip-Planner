@@ -1,14 +1,17 @@
 import json
+import time
 import uuid
 from datetime import datetime, timedelta
 
 from django.conf import settings
+from django.core.cache import cache
 from django.http import JsonResponse
 from django.shortcuts import render
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
-from trips.bedrock import narrate_with_bedrock
+from trips import dates
+from trips.agent_input import MAX_NUMBER
 from trips.gate import healthy, plan_trip, search_cities
 from trips.models import Itinerary, Trip
 from trips.narrative import narrate
@@ -37,21 +40,27 @@ SUGGESTED_CITIES = [
 
 MAX_STOPS = 5
 MAX_CITY_TEXT = 80
+API_MAX_BODY = 8 * 1024
 
-DEFAULTS = {
+_DEFAULTS = {
     "origin": "Delhi",
     "stop1_city": "Jaipur",
     "stop1_nights": "2",
     "stop2_city": "Mumbai",
     "stop2_nights": "2",
-    "start_date": "2026-12-10",
+    "start_date": "",  # filled in by defaults()
     "travelers": "2",
     "budget": "80000",
 }
 
 
+def defaults():
+    """The example trip the page starts with, always dated in the future."""
+    return {**_DEFAULTS, "start_date": dates.default_start()}
+
+
 def _form(data):
-    form = dict(DEFAULTS)
+    form = defaults()
     if not data:
         return form
     for key in form:
@@ -73,13 +82,23 @@ def _city(text):
     return text
 
 
+def _whole(value, what):
+    """A whole number. int() alone would also take true, 2.9 and, as a crash, 1e999."""
+    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+        raise ValueError(f"{what} must be a whole number.")
+    number = int(value)
+    if abs(number) > MAX_NUMBER:
+        raise ValueError(f"{what} is too large.")
+    return number
+
+
 def _stops(data):
     if not hasattr(data, "getlist") and data.get("stops"):
         if not isinstance(data["stops"], list):
             raise TypeError("stops must be a list.")
         if len(data["stops"]) > MAX_STOPS:
             raise ValueError("Plan at most five cities.")
-        stops = [{"city": _city(stop["city"]), "nights": int(stop["nights"])} for stop in data["stops"]]
+        stops = [{"city": _city(stop["city"]), "nights": _whole(stop["nights"], "Nights")} for stop in data["stops"]]
     else:
         # Without JavaScript the page posts stop1 and stop2; the page script adds
         # stop3 to stop5 when a traveller asks for more cities.
@@ -89,7 +108,7 @@ def _stops(data):
             city = _city(data.get(f"{prefix}_city") or "")
             if not city:
                 continue
-            stops.append({"city": city, "nights": int(data.get(f"{prefix}_nights"))})
+            stops.append({"city": city, "nights": _whole(data.get(f"{prefix}_nights"), "Nights")})
     if not stops:
         raise ValueError("Add at least one city.")
     if len(stops) > MAX_STOPS:
@@ -99,6 +118,8 @@ def _stops(data):
 
 def _payload(data):
     start = datetime.strptime(data["start_date"], "%Y-%m-%d").date()
+    if start < dates.today():
+        raise ValueError(dates.PAST)
     stops = _stops(data)
     nights = sum(stop["nights"] for stop in stops)
     if nights < 1 or nights > 7:
@@ -110,17 +131,15 @@ def _payload(data):
     return {
         "origin": origin,
         "start_date": start.isoformat(),
-        "travelers": int(data["travelers"]),
-        "budget": int(data["budget"]),
+        "travelers": _whole(data["travelers"], "Travelers"),
+        "budget": _whole(data["budget"], "The budget"),
         "stops": stops,
     }, start, end
 
 
 def _save(payload, start, end, plan):
-    if settings.MODEL_PROVIDER == "bedrock":
-        narrative, source = narrate_with_bedrock(plan)
-    else:
-        narrative, source = narrate(plan), "template"
+    # Written by code from the plan. No model's words are shown as facts about a trip.
+    narrative = narrate(plan)
     trip = Trip.objects.create(
         origin=payload["origin"],
         destination=payload["stops"][-1]["city"],
@@ -132,7 +151,7 @@ def _save(payload, start, end, plan):
         interests=[],
         stops=payload["stops"],
     )
-    Itinerary.objects.create(trip=trip, plan=plan, narrative=narrative, narrative_source=source)
+    Itinerary.objects.create(trip=trip, plan=plan, narrative=narrative, narrative_source="template")
     return trip
 
 
@@ -154,7 +173,7 @@ def home(request):
 def render_page(request, form=None, error="", trip=None, agent=None, status=200, posted=None):
     """The planner page, for the form's own result or for an agent trip."""
     posted = form or {} if posted is None else posted
-    values = dict(DEFAULTS)
+    values = defaults()
     if form is not None:
         # An agent trip shows exactly what was sent, so an empty field stays empty.
         values = {key: form.get(key, "") for key in values} if agent or error else {**values, **form}
@@ -162,7 +181,7 @@ def render_page(request, form=None, error="", trip=None, agent=None, status=200,
         request,
         "trips/home.html",
         {
-            "error": error, "trip": trip, "cities": CITIES, "form": values,
+            "error": error, "trip": trip, "cities": CITIES, "form": values, "today": dates.today().isoformat(),
             "suggested_cities": SUGGESTED_CITIES, "extra_stops": _extra_stops(posted),
             "agent": agent, "agent_enabled": settings.AGENT_PROVIDER in ("bedrock", "demo"),
             "agent_demo": settings.AGENT_PROVIDER == "demo",
@@ -205,15 +224,41 @@ def city_search(request):
     return response
 
 
+def _over_api_limit(request):
+    """Counts this address's calls in the current minute.
+
+    The count lives in this process's memory: each web worker counts for itself,
+    and behind a proxy every client shares the proxy's address.
+    """
+    key = f"plan-api:{request.META.get('REMOTE_ADDR', '')}:{int(time.time() // 60)}"
+    cache.add(key, 0, timeout=120)
+    try:
+        return cache.incr(key) > settings.PLAN_API_LIMIT
+    except ValueError:  # evicted between the two calls
+        return False
+
+
 @csrf_exempt
 @require_http_methods(["POST"])
 def plan_api(request):
+    if _over_api_limit(request):
+        response = JsonResponse({"error": "Too many requests. Wait a minute and try again."}, status=429)
+        response["Retry-After"] = str(60 - int(time.time()) % 60)
+        return response
+    # Another site's page cannot send this content type without the browser asking first.
+    if request.content_type != "application/json":
+        return JsonResponse({"error": "Send JSON with Content-Type application/json."}, status=415)
+    length = request.META.get("CONTENT_LENGTH") or "0"
+    if not length.isdigit() or int(length) > API_MAX_BODY:
+        return JsonResponse({"error": "The request is too large."}, status=413)
     try:
         body = json.loads(request.body.decode() or "{}")
+        if not isinstance(body, dict):
+            raise ValueError("Send a JSON object.")
         payload, start, end = _payload(body)
         plan = plan_trip(payload)
         trip = _save(payload, start, end, plan)
-    except (ValueError, RuntimeError, KeyError, TypeError, json.JSONDecodeError) as exc:
+    except (ValueError, RuntimeError, KeyError, TypeError, RecursionError) as exc:
         return JsonResponse({"error": str(exc)}, status=400)
     return JsonResponse(
         {
