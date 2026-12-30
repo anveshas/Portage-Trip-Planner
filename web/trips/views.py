@@ -1,4 +1,5 @@
 import json
+import uuid
 from datetime import datetime, timedelta
 
 from django.conf import settings
@@ -147,13 +148,30 @@ def home(request):
             trip = _save(payload, start, end, plan)
         except (ValueError, RuntimeError, KeyError, TypeError) as exc:
             error = str(exc)
+    return render_page(request, form=form, error=error, trip=trip, posted=request.POST)
+
+
+def render_page(request, form=None, error="", trip=None, agent=None, status=200, posted=None):
+    """The planner page, for the form's own result or for an agent trip."""
+    posted = form or {} if posted is None else posted
+    values = dict(DEFAULTS)
+    if form is not None:
+        # An agent trip shows exactly what was sent, so an empty field stays empty.
+        values = {key: form.get(key, "") for key in values} if agent or error else {**values, **form}
     return render(
         request,
         "trips/home.html",
         {
-            "error": error, "trip": trip, "cities": CITIES, "form": form,
-            "suggested_cities": SUGGESTED_CITIES, "extra_stops": _extra_stops(request.POST) if request.method == "POST" else [],
+            "error": error, "trip": trip, "cities": CITIES, "form": values,
+            "suggested_cities": SUGGESTED_CITIES, "extra_stops": _extra_stops(posted),
+            "agent": agent, "agent_enabled": settings.AGENT_PROVIDER in ("bedrock", "demo"),
+            "agent_demo": settings.AGENT_PROVIDER == "demo",
+            # Lets the server recognise a form that was sent twice.
+            "submission_id": uuid.uuid4().hex,
+            "flexible_order": posted.get("flexible_order") == "on",
+            "interests": posted.get("interests", ""),
         },
+        status=status,
     )
 
 

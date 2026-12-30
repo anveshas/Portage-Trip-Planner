@@ -143,6 +143,7 @@ func New() http.Handler {
 			result.Route, result.Total, result.FitsBudget, result.Valid, result.Booked, result.Adjusted, result.Report.APIFailures)
 		writeJSON(w, http.StatusOK, result)
 	})
+	registerTools(mux, inventory, flights, state)
 	return mux
 }
 

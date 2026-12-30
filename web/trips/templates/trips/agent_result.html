@@ -1,0 +1,147 @@
+{% load portage %}
+<div class="callout warn" id="not-booked">
+  <div><strong>Nothing is booked</strong><p>Portage has no booking integration. No flight, train, hotel or activity is reserved, and prices are sample data or estimates.</p></div>
+</div>
+
+{% if agent.state == "queued" or agent.state == "running" %}
+<section class="card pending" id="agent-pending" role="status" aria-live="polite"
+         data-status="{% url 'agent-api-status' agent.request_id %}">
+  <span class="pending-spinner" aria-hidden="true"></span>
+  <h2 class="card-title" id="progress">{% if agent.state == "queued" %}Waiting for a free planner{% else %}Planning and pricing your trip{% endif %}</h2>
+  <p class="card-sub">This page updates when the result is ready. You can refresh or come back to it.</p>
+  <p class="card-sub" id="elapsed"></p>
+  <noscript><meta http-equiv="refresh" content="5"><p class="card-sub">Reloading every 5 seconds.</p></noscript>
+</section>
+{% else %}
+{% if agent.message %}
+<div class="callout danger" id="failed" role="alert">
+  <div><strong>The trip was not planned</strong><p>{{ agent.message }}</p></div>
+</div>
+{% endif %}
+{% if agent.can_retry %}
+<form method="post" action="{% url 'agent-retry' agent.request_id %}">
+  {% csrf_token %}
+  <button type="submit" class="btn small" id="retry">Try this trip again</button>
+</form>
+{% endif %}
+{% if agent.missing or agent.unsupported %}
+<div class="callout info" id="clarify">
+  <div>
+    <strong>More detail is needed</strong>
+    {% if agent.missing %}<p>Fill these in on the form and submit again: {{ agent.missing|join:"; " }}.</p>{% endif %}
+    {% if agent.unsupported %}<p>These constraints cannot be checked: {{ agent.unsupported|join:", " }}.</p>{% endif %}
+  </div>
+</div>
+{% endif %}
+
+{% if agent.accepted %}
+<section class="card" id="accepted">
+  <div class="card-head">
+    <h2 class="card-title">Your chosen itinerary</h2>
+    <span class="pill ok">{% if agent.accepted.approved_by_you %}Approved by you{% else %}Matches your request{% endif %}</span>
+  </div>
+  <div class="card-body">
+    {% include "trips/agent_plan.html" with plan=agent.accepted.plan changes=agent.accepted.changes %}
+  </div>
+</section>
+{% endif %}
+
+{% if agent.original %}
+<section class="card" id="original">
+  <div class="card-head">
+    <h2 class="card-title">The trip you asked for</h2>
+    <span class="pill {% if agent.original.fits_budget %}ok{% else %}miss{% endif %}">{% if agent.original.fits_budget %}Within budget{% else %}₹{{ agent.original.over_by|inr }} over budget{% endif %}</span>
+  </div>
+  <div class="card-body">
+    {% include "trips/agent_plan.html" with plan=agent.original %}
+  </div>
+</section>
+{% endif %}
+
+{% if agent.keeps_requirements %}
+<section class="card" id="keeps">
+  <div class="card-head">
+    <h2 class="card-title">Keeps your requirements</h2>
+    <span class="pill {% if agent.keeps_requirements.fits_budget %}ok{% else %}miss{% endif %}">{% if agent.keeps_requirements.fits_budget %}Within budget{% else %}₹{{ agent.keeps_requirements.over_by|inr }} over budget{% endif %}</span>
+  </div>
+  <div class="card-body">
+    {% include "trips/agent_plan.html" with plan=agent.keeps_requirements %}
+  </div>
+</section>
+{% endif %}
+
+{% for item in agent.alternatives %}
+<section class="card alternative" id="alternative-{{ item.id }}">
+  <div class="card-head">
+    <h2 class="card-title">Alternative {{ forloop.counter }}: {{ item.plan.route }}</h2>
+    {% if item.state == "approved" %}<span class="pill ok">Approved</span>
+    {% elif item.state == "rejected" %}<span class="pill neutral">Rejected</span>
+    {% else %}<span class="pill neutral">Needs your approval</span>{% endif %}
+  </div>
+  <div class="card-body">
+    <p class="note">
+      Estimated ₹{{ item.plan.total|inr }},
+      {% if item.plan.fits_budget %}within your budget{% else %}₹{{ item.plan.over_by|inr }} over your budget{% endif %}{% if item.saves %}; saves ₹{{ item.saves|inr }} on the trip you asked for{% elif item.costs_more %}; costs ₹{{ item.costs_more|inr }} more than the trip you asked for{% endif %}.
+    </p>
+    {% include "trips/agent_plan.html" with plan=item.plan changes=item.changes %}
+    {% if item.state != "approved" and not agent.accepted.approved_by_you %}
+    <div class="actions">
+      {% if item.state == "pending" %}
+      <form method="post" action="{% url 'agent-decide' agent.request_id item.id %}">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="approve">
+        <button type="submit" class="btn small">Approve these changes</button>
+      </form>
+      <form method="post" action="{% url 'agent-decide' agent.request_id item.id %}">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="reject">
+        <button type="submit" class="btn small secondary">Reject</button>
+      </form>
+      {% endif %}
+    </div>
+    {% endif %}
+  </div>
+</section>
+{% endfor %}
+
+{% if agent.sources %}
+<section class="card" id="sources">
+  <div class="card-head">
+    <h2 class="card-title">Destination notes and sources</h2>
+  </div>
+  <div class="card-body">
+    {% if agent.sources.status == "unavailable" %}
+    <p class="note">The notes could not be searched this time. Your prices are not affected.</p>
+    {% elif agent.sources.status == "empty" %}
+    <p class="note">The destination note index is empty, so there is nothing to look up yet. Your prices are not affected.</p>
+    {% elif agent.sources.status == "none" %}
+    <p class="note">No relevant notes were found for these cities, so no destination advice is given.</p>
+    {% else %}
+    <p class="hint">Quoted from the named source. Portage has not checked it, it may be out of date, and any price in it is not part of your estimate.{% if not agent.sources.semantic %} Demo search: notes are matched by shared words, not by meaning.{% endif %}</p>
+    <ol class="list sources">
+      {% for note in agent.sources.notes %}
+      <li>
+        <details{% if forloop.first %} open{% endif %}>
+          <summary><span>[{{ note.ref }}] {{ note.city }}{% if note.state and note.state != note.city %}, {{ note.state }}{% endif %}: {{ note.heading }}</span></summary>
+          <blockquote cite="{{ note.url }}">{{ note.text }}</blockquote>
+        </details>
+        <p class="hint">Source: <a href="{{ note.url }}" rel="noopener noreferrer" target="_blank">{{ note.title }}</a>{% if note.revision_date %}, revision of {{ note.revision_date }}{% endif %}, <a href="{{ note.license_url }}" rel="noopener noreferrer" target="_blank">{{ note.license }}</a></p>
+      </li>
+      {% endfor %}
+    </ol>
+    {% if agent.sources.without %}<p class="note">No relevant notes for: {{ agent.sources.without|join:", " }}.</p>{% endif %}
+    {% endif %}
+  </div>
+</section>
+{% endif %}
+
+{% if agent.answer %}
+<section class="card">
+  <div class="card-head">
+    <h2 class="card-title">Planner's report</h2>
+    {% if agent.decided %}<span class="card-sub">Written before your decision</span>{% endif %}
+  </div>
+  <div class="card-body"><p class="narrative report" id="answer">{{ agent.answer }}</p></div>
+</section>
+{% endif %}
+{% endif %}

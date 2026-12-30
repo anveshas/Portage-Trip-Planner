@@ -1,6 +1,7 @@
 services:
   db:
-    image: postgres:16-alpine
+    # PostgreSQL 16 with the pgvector extension, for destination notes.
+    image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: portage
       POSTGRES_PASSWORD: portage
@@ -10,6 +11,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    restart: unless-stopped
 
   gate:
     build: ./gate
@@ -18,12 +20,19 @@ services:
       AMADEUS_CLIENT_ID: ${AMADEUS_CLIENT_ID:-}
       AMADEUS_CLIENT_SECRET: ${AMADEUS_CLIENT_SECRET:-}
       AMADEUS_HOST: ${AMADEUS_HOST:-https://test.api.amadeus.com}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
 
-  web:
-    build:
+  # Applies database migrations once, before the web server and the worker start.
+  migrate:
+    build: &web-build
       context: .
       dockerfile: web/Dockerfile
-    environment:
+    environment: &web-env
       DATABASE_URL: postgres://portage:portage@db:5432/portage
       GATE_URL: http://gate:8080
       DJANGO_DEBUG: "0"
@@ -32,13 +41,49 @@ services:
       MODEL_PROVIDER: template
       AWS_REGION: us-east-1
       BEDROCK_MODEL_ID: amazon.nova-lite-v1:0
-    ports:
-      - "8000:8000"
+      # off, demo (no AWS) or bedrock (calls AWS and costs money)
+      AGENT_PROVIDER: ${AGENT_PROVIDER:-off}
+      AGENT_DEMO_DELAY: ${AGENT_DEMO_DELAY:-1}
+      # Destination notes: empty follows AGENT_PROVIDER; or off, demo, bedrock.
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-}
+      BEDROCK_EMBED_MODEL_ID: ${BEDROCK_EMBED_MODEL_ID:-amazon.titan-embed-text-v2:0}
+    # --if-demo loads the notes only when embedding them costs nothing.
+    command: sh -c "python manage.py migrate && python manage.py ingest_notes --if-demo"
     depends_on:
       db:
         condition: service_healthy
+
+  web:
+    build: *web-build
+    environment: *web-env
+    ports:
+      - "${WEB_PORT:-8000}:8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=4)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
       gate:
-        condition: service_started
-    command: >
-      sh -c "python manage.py migrate &&
-             gunicorn config.wsgi:application --bind 0.0.0.0:8000"
+        condition: service_healthy
+
+  # Runs the trip assistant's queued requests, so web requests never wait for it.
+  worker:
+    build: *web-build
+    environment: *web-env
+    command: python manage.py run_agent_worker --concurrency 4
+    # Long enough to finish the runs in hand before being killed.
+    stop_grace_period: 90s
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      gate:
+        condition: service_healthy

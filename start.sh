@@ -2,9 +2,10 @@
 # Container entry point for the combined image (see Dockerfile):
 #   1. start the Go planner on GATE_PORT (it reads PORT, so it gets its own);
 #   2. wait until its /health self-check passes;
-#   3. apply Django migrations;
+#   3. apply Django migrations (and load destination notes in demo mode);
 #   4. optionally create the admin user from DJANGO_SUPERUSER_* variables;
-#   5. run gunicorn on PORT, and stop everything if either process exits, so
+#   5. if the trip assistant is on (AGENT_PROVIDER), start its worker;
+#   6. run gunicorn on PORT, and stop everything if any process exits, so
 #      the platform restarts the container instead of serving half an app.
 set -eu
 
@@ -20,11 +21,18 @@ log() { echo "portage-start: $*" >&2; }
 
 gate_pid=""
 web_pid=""
+worker_pid=""
 
+# The planner goes last: the web server and the worker finish the requests in
+# hand on TERM, and those still need it.
 stop() {
-    for pid in $web_pid $gate_pid; do
+    for pid in $web_pid $worker_pid; do
         kill -TERM "$pid" 2>/dev/null || true
     done
+    for pid in $web_pid $worker_pid; do
+        wait "$pid" 2>/dev/null || true
+    done
+    kill -TERM "$gate_pid" 2>/dev/null || true
     wait 2>/dev/null || true
 }
 
@@ -73,12 +81,22 @@ if ! python manage.py migrate --noinput; then
     exit 1
 fi
 
+# Loads the destination notes only when that is free (demo embeddings).
+python manage.py ingest_notes --if-demo || log "destination notes were not loaded"
+
 if [ -n "${DJANGO_SUPERUSER_USERNAME:-}" ] && [ -n "${DJANGO_SUPERUSER_PASSWORD:-}" ]; then
     # Creates the admin user once; on later starts it already exists and this
     # only logs. It never changes an existing user's password.
     python manage.py createsuperuser --noinput --email "${DJANGO_SUPERUSER_EMAIL:-}" \
         || log "admin user not created (it probably exists already)"
 fi
+
+case "${AGENT_PROVIDER:-off}" in
+    bedrock|demo)
+        python manage.py run_agent_worker --concurrency "${AGENT_WORKER_CONCURRENCY:-2}" &
+        worker_pid=$!
+        ;;
+esac
 
 gunicorn config.wsgi:application \
     --bind "0.0.0.0:${PORT}" \
@@ -89,14 +107,17 @@ gunicorn config.wsgi:application \
 web_pid=$!
 log "serving on port ${PORT}"
 
-while kill -0 "$gate_pid" 2>/dev/null && kill -0 "$web_pid" 2>/dev/null; do
+while kill -0 "$gate_pid" 2>/dev/null && kill -0 "$web_pid" 2>/dev/null \
+    && { [ -z "$worker_pid" ] || kill -0 "$worker_pid" 2>/dev/null; }; do
     sleep 2
 done
 
-if kill -0 "$gate_pid" 2>/dev/null; then
-    log "gunicorn exited; stopping the planner"
+if ! kill -0 "$gate_pid" 2>/dev/null; then
+    log "the planner exited; stopping the rest"
+elif ! kill -0 "$web_pid" 2>/dev/null; then
+    log "gunicorn exited; stopping the rest"
 else
-    log "the planner exited; stopping gunicorn"
+    log "the trip assistant's worker exited; stopping the rest"
 fi
 stop
 exit 1

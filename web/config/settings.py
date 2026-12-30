@@ -106,7 +106,13 @@ def _database():
                 "Set DATABASE_URL to a PostgreSQL URL when DJANGO_DEBUG is not 1 "
                 "(or DJANGO_ALLOW_SQLITE=1 to use the local SQLite file on purpose)."
             )
-        return {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / "db.sqlite3"}
+        # The web server and the agent worker write to one file: wait for the
+        # lock, and take it at the start of a transaction.
+        return {
+            "ENGINE": "django.db.backends.sqlite3",
+            "NAME": BASE_DIR / "db.sqlite3",
+            "OPTIONS": {"timeout": 20, "transaction_mode": "IMMEDIATE"},
+        }
     parsed = urlparse(url)
     if parsed.scheme not in ("postgres", "postgresql"):
         raise ImproperlyConfigured("DATABASE_URL must start with postgres:// or postgresql://.")
@@ -150,3 +156,25 @@ GATE_URL = os.environ.get("GATE_URL", "http://127.0.0.1:8080")
 MODEL_PROVIDER = os.environ.get("MODEL_PROVIDER", "template")
 BEDROCK_MODEL_ID = os.environ.get("BEDROCK_MODEL_ID", "amazon.nova-lite-v1:0")
 AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")
+
+# "bedrock" calls Bedrock, which costs money, so the assistant is off unless asked
+# for. "demo" is a scripted stand-in with no AI model and no AWS account.
+AGENT_PROVIDER = os.environ.get("AGENT_PROVIDER", "off")
+AGENT_DEMO_DELAY = float(os.environ.get("AGENT_DEMO_DELAY", "1"))  # seconds per demo reply
+AGENT_DEADLINE_SECONDS = 30  # no new model call after this long
+AGENT_LEASE_SECONDS = 90  # a run still going after this is given up
+AGENT_QUEUE_TIMEOUT_SECONDS = 60  # a run no worker has started by then is given up
+AGENT_QUEUE_LIMIT = 20  # runs waiting for a worker
+AGENT_TTL_SECONDS = 30 * 60  # how long a priced trip can still be approved
+AGENT_SESSION_LIMIT = 5  # runs per minute for one session
+AGENT_GLOBAL_LIMIT = 30  # runs per minute for everyone
+
+# Destination notes (trips/knowledge). "off", "demo" (word overlap, no AWS) or
+# "bedrock" (an embedding model, costs money). By default it follows the assistant.
+EMBEDDING_PROVIDER = os.environ.get("EMBEDDING_PROVIDER") or {"demo": "demo", "bedrock": "bedrock"}.get(
+    AGENT_PROVIDER, "off"
+)
+BEDROCK_EMBED_MODEL_ID = os.environ.get("BEDROCK_EMBED_MODEL_ID", "amazon.titan-embed-text-v2:0")
+EMBEDDING_DIMENSIONS = int(os.environ.get("EMBEDDING_DIMENSIONS", "1024"))
+# Notes less similar than this to the request are not used (bedrock only).
+RAG_MIN_SCORE = float(os.environ.get("RAG_MIN_SCORE", "0.2"))

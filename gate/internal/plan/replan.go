@@ -104,6 +104,32 @@ func Build(ctx context.Context, inventory catalog.Inventory, flights provider.Fl
 	return shown, nil
 }
 
+// Exact prices the trip exactly as asked. Unlike Build it never swaps in a
+// cheaper shape, so a caller can see that a trip is over budget and decide
+// what to change.
+func Exact(ctx context.Context, inventory catalog.Inventory, flights provider.Flights, req Request) (Result, error) {
+	req, err := resolveRequest(req)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := checkRequest(req); err != nil {
+		return Result{}, err
+	}
+	result, err := buildExact(ctx, inventory, flights, req)
+	if err != nil {
+		var missed routeMiss
+		if errors.As(err, &missed) {
+			return explainMiss(ctx, inventory, flights, req, missed), nil
+		}
+		return Result{}, err
+	}
+	result.RequestedTotal = result.Total
+	if result.FitsBudget {
+		result.MinimumBudget = result.Total
+	}
+	return result, nil
+}
+
 func explainMiss(ctx context.Context, inventory catalog.Inventory, flights provider.Flights, req Request, missed routeMiss) Result {
 	retrieved := time.Now().In(ist)
 	result := Result{
